@@ -11,15 +11,15 @@ Three things, all public:
 
 | Input | Where | Pinned by |
 | --- | --- | --- |
-| CachyOS Linux 7.3.7 source tarball | https://github.com/CachyOS/linux/releases/download/cachyos-7.3.7-2/cachyos-7.3.7-2.tar.gz | `CACHY_SHA256` in `kernel.env` |
-| Tarball signature | `cachyos-7.3.7-2.tar.gz.asc` next to it | `keys/cachyos-upstream.asc` |
-| This repository at tag `v7.3.7`: `patches/`, `config/`, `docker/`, `scripts/`, `profiles/` | https://github.com/fabianwimberger/linux-cachyos-deb/tree/v7.3.7 | the tag |
+| CachyOS Linux 7.3.8 source tarball | https://github.com/CachyOS/linux/releases/download/cachyos-7.3.8-1/cachyos-7.3.8-1.tar.gz | `CACHY_SHA256` in `kernel.env` |
+| Tarball signature | `cachyos-7.3.8-1.tar.gz.asc` next to it | `keys/cachyos-upstream.asc` |
+| This repository at tag `v7.3.8`: `patches/`, `config/`, `docker/`, `scripts/`, `profiles/` | https://github.com/fabianwimberger/linux-cachyos-deb/tree/v7.3.8 | the tag |
 
 The tarball plus this repository at that tag is the complete corresponding source for
-`linux-image-7.3.7-cachyos-{x64v4,x64v3,znver4}` and their headers packages.
+`linux-image-7.3.8-cachyos-{x64v4,x64v3,znver4}` and their headers packages.
 
 The tarball's SHA-256 is
-`48ac022acf159c0c0d6ef9a79868e6fefde20eaa78b02efd372d64607c6f8d86`.
+`4e144ec0e94322a50a2fb8d68febef8dd3c940eee5ee2250e2e4f83bcfcf138d`.
 `make fetch` downloads it, checks that hash and verifies the signature against the key
 ring in `keys/` before anything is built, so a rebuild starts from the same bytes the
 release did.
@@ -31,7 +31,7 @@ On a machine with Docker:
 ```bash
 git clone https://github.com/fabianwimberger/linux-cachyos-deb.git
 cd linux-cachyos-deb
-git checkout v7.3.7
+git checkout v7.3.8
 make image        # build container with the pinned toolchain
 make everything   # fetch, configure, build and package every flavour, then the apt index
 ```
