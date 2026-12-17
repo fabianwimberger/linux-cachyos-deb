@@ -47,7 +47,7 @@ root-on-ZFS system can't boot it and ZFS pools are inaccessible while it runs.
 
 ## Updates
 
-Fixes arrive on upstream's 7.2.x point-release schedule, not Canonical's, and
+Fixes arrive on upstream's point-release schedule, not Canonical's, and
 there's no Livepatch. Rebuild against a new tag to get them.
 
 ## Source
