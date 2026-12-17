@@ -15,13 +15,17 @@ REF="$ROOT/config/base/cachyos-reference.config"
 OUT="$ROOT/config/fragments/cachy-extras.conf"
 URL=${CACHY_CONFIG_URL:-https://raw.githubusercontent.com/CachyOS/linux-cachyos/master/linux-cachyos/config}
 
-say "fetching reference config"
-curl -fL --retry 3 -o "$REF" "$URL"
+[ -d "$SRCDIR" ] || die "no source tree — run: make fetch"
 
-python3 - "$ROOT" "$REF" "$OUT" <<'PY'
+if [ "${1:-}" != --no-fetch ]; then
+    say "fetching reference config"
+    curl -fL --retry 3 -o "$REF" "$URL"
+fi
+
+python3 - "$ROOT" "$REF" "$OUT" "$SRCDIR" <<'PY'
 import re, sys, pathlib
 
-root, ref, out = map(pathlib.Path, sys.argv[1:4])
+root, ref, out, srcdir = map(pathlib.Path, sys.argv[1:5])
 
 def parse(path):
     vals = {}
@@ -33,8 +37,31 @@ def parse(path):
             vals[m.group(1)] = 'n'
     return vals
 
+def x86_prompt_symbols(tree):
+    # Only symbols present in this x86 kernel tree with a Kconfig prompt can be
+    # set from .config; olddefconfig ignores values for promptless helpers.
+    sym_re = re.compile(r'^\s*(?:menu)?config\s+([A-Z0-9_]+)\s*(?:#.*)?$')
+    type_prompt_re = re.compile(r'^\s*(?:bool|tristate|string|int|hex)\s+["\']')
+    direct_prompt_re = re.compile(r'^\s*prompt\s+["\']')
+    block_end_re = re.compile(r'^\s*(?:endchoice|endif|endmenu|choice|menu|source|comment|if)\b')
+    prompted = set()
+    for kf in tree.rglob('Kconfig*'):
+        parts = kf.relative_to(tree).parts
+        if parts[0] == 'arch' and len(parts) > 1 and parts[1] not in ('x86', 'Kconfig'):
+            continue
+        cur = None
+        for line in kf.read_text(errors='ignore').splitlines():
+            if m := sym_re.match(line):
+                cur = m.group(1)
+            elif block_end_re.match(line):
+                cur = None
+            elif cur and (type_prompt_re.match(line) or direct_prompt_re.match(line)):
+                prompted.add('CONFIG_' + cur)
+    return prompted
+
 base = parse(root / 'config' / 'base' / 'ubuntu-26.04-amd64.config')
 cachy = parse(ref)
+prompted = x86_prompt_symbols(srcdir)
 
 # Symbols the hand-written fragments own.
 owned = set()
@@ -44,11 +71,16 @@ for frag in (root / 'config' / 'fragments').glob('*.conf'):
     for tok in re.findall(r'\b([A-Z0-9_]{3,})\b', frag.read_text()):
         owned.add('CONFIG_' + tok)
 
-skip = re.compile(r'_(DEBUG|TEST|TORTURE|SANITY)\b|^CONFIG_(DEBUG|TEST)_|_(RISCV|ARM|ARM64|MIPS|POWERPC|LOONGARCH)\d*$')
+skip = re.compile(
+    r'_(DEBUG|DEBUGFS|TEST|SELFTEST|KUNIT_TEST|TORTURE|SANITY|'
+    r'FAULT_INJECTION|ERROR_INJECTION|MOCKUP|DUMMY)\b'
+    r'|^CONFIG_(DEBUG|TEST)_|^CONFIG_DVB_VIDTV$'
+    r'|_(RISCV|ARM|ARM64|MIPS|POWERPC|LOONGARCH)\d*$'
+)
 
 picked, disagreements = [], []
 for sym, val in sorted(cachy.items()):
-    if val not in ('y', 'm') or sym in owned or skip.search(sym):
+    if val not in ('y', 'm') or sym in owned or sym not in prompted or skip.search(sym):
         continue
     if sym not in base:
         picked.append((sym, val))
