@@ -108,7 +108,7 @@ make bump TAG=cachyos-<version>-<n>   # pins the hash, resets PKGREL, updates SO
 make fetch                  # verifies hash and signature
 bash scripts/gen-cachy-extras.sh   # refresh the upstream driver list
 git diff config/            # review it, and config/parity-review.txt
-rm -rf work/x64v3 work/x64v4 work/znver4
+make clean
 make everything
 ```
 

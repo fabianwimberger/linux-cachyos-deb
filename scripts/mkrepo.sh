@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Assemble a flat apt repository from out/. Runs in the container.
+# Assemble a flat apt repository from out/. Runs on the host when dpkg-dev and
+# apt-utils are present, otherwise in the builder container.
 # Flat layout: GitHub release assets have no directory structure.
 # Signing happens on the host, in scripts/sign-repo.sh.
 . "$(dirname "$0")/lib.sh"
