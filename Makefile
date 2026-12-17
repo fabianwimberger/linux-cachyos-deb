@@ -20,7 +20,7 @@ fetch:      ; @bash scripts/fetch.sh
 config:     ; @bash scripts/incontainer.sh bash scripts/configure.sh
 build:      ; @bash scripts/incontainer.sh bash scripts/build.sh
 package:    ; @bash scripts/incontainer.sh bash scripts/package.sh
-repo:       ; @bash scripts/incontainer.sh bash scripts/mkrepo.sh
+repo:       ; @if command -v dpkg-scanpackages >/dev/null && command -v apt-ftparchive >/dev/null; then bash scripts/mkrepo.sh; else bash scripts/incontainer.sh bash scripts/mkrepo.sh; fi
 sign:       ; @bash scripts/sign-repo.sh
 # HOST=<ssh-host|local> SECS=<total> SEG=<per-segment>
 profile:    ; @bash scripts/profile.sh $(HOST) $(SECS) $(SEG)
