@@ -18,8 +18,9 @@
 # installed (the target reaches it at the address its ssh session came from);
 # "none" skips the phase.
 #
-# AUTOFDO_PHASES, AUTOFDO_WG_PEER, AUTOFDO_SELENIUM_PY, AUTOFDO_GEMM_CPP and
-# AUTOFDO_HSA_GFX_VERSION, when set here, are passed through to the load.
+# AUTOFDO_PHASES, AUTOFDO_WG_PEER, AUTOFDO_SELENIUM_PY, AUTOFDO_GEMM_CPP,
+# AUTOFDO_KERNELS_C and AUTOFDO_HSA_GFX_VERSION, when set here, are passed
+# through to the load.
 . "$(dirname "$0")/lib.sh"
 require_flavor
 
@@ -104,10 +105,12 @@ fi
 # script (its own </dev/null wins). setsid makes it a session and process
 # group leader, so stop_load can take the whole tree down in one kill.
 say "starting load on $TARGET"
-scp "${SSH_OPTS[@]}" -q "$ROOT/scripts/profile-load.sh" "$ROOT/scripts/profile-gemm.cpp" "$TARGET:/var/tmp/" \
+scp "${SSH_OPTS[@]}" -q "$ROOT/scripts/profile-load.sh" "$ROOT/scripts/profile-gemm.cpp" \
+    "$ROOT/scripts/profile-kernels.c" "$TARGET:/var/tmp/" \
     || die "could not copy the load scripts to $TARGET"
 passthrough=
-for v in AUTOFDO_PHASES AUTOFDO_WG_PEER AUTOFDO_SELENIUM_PY AUTOFDO_GEMM_CPP AUTOFDO_HSA_GFX_VERSION; do
+for v in AUTOFDO_PHASES AUTOFDO_WG_PEER AUTOFDO_SELENIUM_PY AUTOFDO_GEMM_CPP \
+         AUTOFDO_KERNELS_C AUTOFDO_HSA_GFX_VERSION; do
     [ -n "${!v:-}" ] && passthrough+=" $v=$(printf '%q' "${!v}")"
 done
 # The duration is a backstop only; the load normally runs until stop_load.

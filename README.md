@@ -148,7 +148,7 @@ To refresh the profile, set up an AMD Zen 3+ machine as described in [docs/PROFI
 make profile-release HOST=<ssh-host> SECS=3600
 ```
 
-That runs a mixed kernel-heavy load on the host, records it, and stops if core load phases are missing, too few samples were recorded, or the hot functions drifted from the shipped profile. The run then prints each phase's share of the samples, uploads the profile, and prints the `AUTOFDO_PROFILE_SHA256` to pin.
+That runs a mixed kernel-heavy load on the host, records it, and stops if core load phases are missing, the profile is too thin or narrow in subsystem coverage, or the hot functions drifted from the shipped profile. The run then prints each phase's share of the samples, uploads the profile, and prints the `AUTOFDO_PROFILE_SHA256` to pin.
 
 ## License
 
