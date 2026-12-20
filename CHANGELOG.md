@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow the upstream kernel release, with a `-N` suffix when only the packaging changes.
 
+## [v7.3.10] - 2026-12-20
+
+CachyOS 7.3.10, rebuilt for Ubuntu 26.04 across the x64v4, x64v3 and znver4
+flavors with the pinned AutoFDO profile. The cachy-extras fragment now keeps
+only symbols present in this kernel tree, and the AutoFDO profiling load and
+gates cover more core kernel subsystems.
+
 ## [v7.3.9] - 2026-12-15
 
 CachyOS 7.3.9, rebuilt for Ubuntu 26.04 across the x64v4, x64v3 and znver4
