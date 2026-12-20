@@ -35,31 +35,36 @@ next to no samples.
 
 | Phase | Kernel paths |
 |---|---|
-| `cpu` | parallel C build: fork/exec, page cache, scheduler; thread churn |
-| `vm` | page faults, mmap/munmap, brk, memfd, fork with mappings |
-| `ipc` | pipes, futexes, context switches, epoll/poll, UNIX/TCP/UDP sockets, timerfd, eventfd, signals |
-| `memory_pressure` | reclaim, zswap and swap in a memory-capped cgroup (every other lap) |
-| `storage` | direct and buffered I/O through libaio, io_uring and psync; fsync, readahead, tmpfs |
-| `files` | small-file trees: create, stat, cold read, git, copy, delete |
+| `cpu` | parallel C build: fork/exec, page cache, scheduler; partial-core and oversubscribed thread churn |
+| `vm` | `stress-ng` faults/mmap/brk/memfd plus native THP faults, huge-zero-folio reads, PMD splits, mprotect maple-tree churn, mremap growth, shmem huge pages and COW fork |
+| `ipc` | pipes, futexes, switches, epoll/poll, UNIX/TCP/UDP sockets, timerfd, eventfd, signals plus native `futex_waitv`, `/dev/ntsync` ioctls and `SCM_RIGHTS` memfd passing |
+| `memory_pressure` | reclaim, zswap and swap in a memory-capped cgroup (every lap) |
+| `storage` | two-job direct and buffered I/O through libaio, io_uring and psync; fsync, readahead, tmpfs, plus native raw io_uring socket and file loops |
+| `files` | compressible small-file trees created in parallel: scan, stat, cold read, git, copy, delete, plus native inotify, parallel getdents64/statx/xattr, renameat2, copy_file_range and fcntl/flock |
 | `storage_multifs` | ext4, XFS, Btrfs with zstd compression, F2FS, ext4 on LUKS |
 | `storage_nvme_readonly` | NVMe reads from the internal drive |
-| `gpu_vaapi` | VAAPI H.264/AV1 encode and decode, with loopback TCP (IPv4/IPv6) and UDP running concurrently (`net_loopback`) |
+| `gpu_vaapi` | VAAPI H.264/AV1 encode and decode from a pre-rendered source, with loopback TCP (IPv4/IPv6), UDP, MPTCP and cBPF filter/sendmmsg (`net_loopback`) running concurrently |
 | `net_nic` | TCP both ways and UDP through the real network driver |
 | `gpu_rocm` | ROCm compute submission through KFD |
-| `db` | PostgreSQL OLTP (WAL fsync) and Valkey over Docker's NAT |
+| `db` | PostgreSQL OLTP over the container bridge/veth/netfilter path and Valkey over NAT |
 | `web` | nginx under wrk: keep-alive, sendfile, per-request connections, IPv6 |
 | `mixed` | database, web, buffered I/O and a build at the same time |
-| `mqtt`, `dns` | broker pub/sub, resolver queries |
+| `mqtt`, `dns` | persistent-connection broker pub/sub; parallel batch resolver queries |
 | `wireguard` | encrypted tunnel traffic |
-| `containers` | container start/stop: namespaces, cgroups, overlayfs, veth, seccomp; an image build |
+| `containers` | parallel container start/stop: namespaces, cgroups, overlayfs, veth, seccomp; an image build; native `clone3` pidfd, Landlock and seccomp-BPF helper |
 | `desktop` | OpenGL and Vulkan rendering with audio playing, window resizing |
-| `audio`, `video` | playback through the sound server; hardware-decoded video to the compositor |
-| `browser` | Firefox on real sites: page loads, WebGL, streaming video, a speed test |
+| `audio`, `video` | playback through the sound server; pre-rendered hardware-decoded video to the compositor |
+| `browser` | one Firefox session across real sites: page loads, WebGL, streaming video, a speed test |
 
-Phases run in laps of roughly 20–25 minutes, and each lap starts at a
-different phase, so wherever the recording stops, the cut falls on different
-phases. After a run, `profiles/phase-share.txt` shows how much of the profile
-each phase contributed; the run fails if any single phase is above
+The native helpers in `scripts/profile-kernels.c` cover built-in `vmlinux`
+paths generic CLI tools miss or pollute. `scripts/profile-release.sh` copies
+the source to the target, where setup compiles it once (before recording
+starts) with `cc -O2 -pthread`; it is driven by the phases above.
+
+Phases run in laps of roughly 20 minutes, and each lap starts at a different
+phase, so wherever the recording stops, the cut falls on different phases.
+After a run, `profiles/phase-share.txt` shows how much of the profile each
+phase contributed; the run fails if any single phase is above
 `AUTOFDO_MAX_PHASE_SHARE`.
 
 ## Target: base setup
@@ -290,8 +295,9 @@ Load setup takes a few minutes before recording starts, longer on the first
 run while images download. The run then records for `SECS` seconds (default
 3600, two to three laps) in `SEG`-second segments (default 300), and
 conversion takes a few more minutes. It stops before uploading if a required
-phase did not run, if one phase dominates the samples, if the recording is
-thin compared to the shipped profile, or if the hot functions moved far from
+phase did not run, if one phase dominates the samples, if the profile is too
+thin or covers too few core kernel subsystems, if its period-adjusted sample
+rate is far below the shipped profile, or if the hot functions moved far from
 it. Everything it leaves is in `profiles/`:
 
 | File | Content |
@@ -300,6 +306,12 @@ it. Everything it leaves is in `profiles/`:
 | `profile-load.log` | load output, ending in which phases ran and which skipped |
 | `phase-share.txt` | each phase's share of the recorded kernel samples |
 | `hotset.txt` | the profile's top 100 functions |
+
+Profiles are written as `extbinary` with `vmlinux`'s full function symbol list
+(so unsampled core functions stay cold, while module symbols remain unknown),
+assembly-function fallback and missing-frame inference. `scripts/profile-report.sh`
+prints that symbol list status and the per-subsystem breakdown alongside the
+weighted match.
 
 After the upload, paste the printed `AUTOFDO_PROFILE_SHA256` into
 `kernel.env`; release builds use only the pinned profile.
@@ -314,11 +326,13 @@ Settings, all environment variables on the build host:
 | `AUTOFDO_PHASES` | all | run only these phases, space-separated; for tuning one phase at a time |
 | `AUTOFDO_NET_PEER` | this host | iperf3 server for the NIC phase, `<host>[:<port>]`, or `none` |
 | `AUTOFDO_SETUP_TIMEOUT` | `1800` | seconds to wait for load setup |
-| `AUTOFDO_PERIOD` | `1000003` | taken branches per sample |
+| `AUTOFDO_PERIOD` | `500009` | taken branches per sample |
 | `AUTOFDO_CONVERT_JOBS` | `2` | segments converted in parallel |
+| `AUTOFDO_KERNELS_C` | `/var/tmp/profile-kernels.c` | native kernel helper source on the target (copied from `scripts/profile-kernels.c`) |
 | `MIN` | `80` | minimum sample-weighted match against the kernel, % |
 | `AUTOFDO_MIN_SAMPLES` / `AUTOFDO_MIN_FUNCTIONS` | `50000000` / `1500` | absolute floors |
-| `AUTOFDO_MIN_RATE_RATIO` | `0.5` | minimum samples per second relative to the shipped profile |
+| `AUTOFDO_MIN_SUBSYSTEMS` | `7` | core built-in subsystems that must each cover >=15 functions and >=0.15% samples |
+| `AUTOFDO_MIN_RATE_RATIO` | `0.5` | minimum period-adjusted samples per second relative to the shipped profile |
 | `AUTOFDO_ACCEPT_HOTSET_DRIFT` | `0` | `1` accepts a hot set far from the shipped one, for the first run after changing the load |
 | `AUTOFDO_HSA_GFX_VERSION` | auto | ROCm GFX override for GPUs without rocBLAS kernels |
 | `AUTOFDO_WG_PEER` | `10.99.0.2` | far end of the WireGuard tunnel |

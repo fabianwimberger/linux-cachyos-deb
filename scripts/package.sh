@@ -138,11 +138,16 @@ else:
         pass
     lines = text.splitlines(keepends=True)
     for i, l in enumerate(lines):
-        if l.startswith("# run-parts will error out") or l.startswith("exit 0"):
+        if (l.startswith("# run-parts will error out")
+                or l.startswith("hookdirs=")
+                or "run-parts " in l
+                or l.startswith("exit 0")):
             cut = i
             break
     else:
         cut = len(lines)
+    if any("run-parts " in l for l in lines[:cut]):
+        sys.exit("error: postinst runs run-parts before Secure Boot signing hook")
     post.write_text("".join(lines[:cut]) + block + "".join(lines[cut:]))
     print(verb)
 PYEOF

@@ -35,8 +35,9 @@ for i in $(seq 1 "$SEGMENTS"); do
 
     fail="perf record, segment $i"
     # -k monotonic: the only NMI-safe clock perf offers, and the one the load
-    # stamps its phase markers with.
-    perf record -e "${EVENT}:k" -a -N -b -c "$PERIOD" -k monotonic \
+    # stamps its phase markers with. -m 4M prevents per-CPU ring-buffer drops
+    # during all-core syscall/softirq bursts at the 500009 sampling period.
+    perf record -e "${EVENT}:k" -a -N -b -m 4M -c "$PERIOD" -k monotonic \
         -o "$perf_data" -- sleep "$SEGMENT" 2> "$OUT/$i.log"
 
     fail="perf script, segment $i"

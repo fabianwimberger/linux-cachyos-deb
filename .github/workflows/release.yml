@@ -141,7 +141,10 @@ jobs:
           done
           ls -lhR out
 
-      - run: make image
+      - name: install apt archive tools
+        run: |
+          command -v dpkg-scanpackages >/dev/null && command -v apt-ftparchive >/dev/null \
+            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils dpkg-dev)
       - run: make repo
 
       - name: sign the repository

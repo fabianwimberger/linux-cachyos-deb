@@ -25,8 +25,9 @@
 # recorded profile is also gated on how much it trained:
 #   - absolute floors on total samples and distinct functions
 #     (AUTOFDO_MIN_SAMPLES / AUTOFDO_MIN_FUNCTIONS)
-#   - samples per recorded second against the profile CI currently ships
-#     (profiles/previous.meta, AUTOFDO_MIN_RATE_RATIO)
+#   - breadth across the core built-in subsystems (AUTOFDO_MIN_SUBSYSTEMS)
+#   - period-adjusted samples per recorded second against the profile CI
+#     currently ships (profiles/previous.meta, AUTOFDO_MIN_RATE_RATIO)
 #   - top-100 hot-function overlap against that same profile
 #     (profiles/hotset-reference.txt)
 # The last two only apply when those files exist; scripts/profile-release.sh
@@ -37,10 +38,12 @@
 require_flavor
 
 MIN=${1:-80}
-# A healthy hour is ~1.4B samples / ~5k functions; these only
-# catch a run that barely happened. The rate check below is the tight one.
+# A healthy hour at PERIOD=500009 is ~2.5B+ samples / ~5k+ functions; these only
+# catch a run that barely happened. The rate and subsystem checks below are the
+# tight ones.
 MIN_SAMPLES=${AUTOFDO_MIN_SAMPLES:-50000000}
 MIN_FUNCTIONS=${AUTOFDO_MIN_FUNCTIONS:-1500}
+MIN_SUBSYSTEMS=${AUTOFDO_MIN_SUBSYSTEMS:-7}
 MIN_RATE_RATIO=${AUTOFDO_MIN_RATE_RATIO:-0.5}
 # Set to 1 for the first run after a deliberate change to the training load,
 # whose hot set is expected to move.
@@ -56,24 +59,27 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing — r
 
 say "profile: ${AUTOFDO_PROFILE} (sha256 $(sha256sum "$PROFILE" | cut -c1-12))"
 say "kernel : work/$FLAVOR/vmlinux ($KRELEASE)"
-say "floors : >=$MIN_SAMPLES samples, >=$MIN_FUNCTIONS profiled functions"
+say "floors : >=$MIN_SAMPLES samples, >=$MIN_FUNCTIONS profiled functions, >=$MIN_SUBSYSTEMS/7 core subsystems"
 
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 
 docker run --rm -v "$ROOT:/work" -v "$tmp:/out" -w /work --user "$(id -u):$(id -g)" "$IMAGE" \
     bash -c "set -e
              llvm-profdata show --sample '/work/${AUTOFDO_PROFILE}' > /out/profile.txt
+             llvm-profdata show --sample --show-sec-info-only '/work/${AUTOFDO_PROFILE}' > /out/sections.txt 2>/dev/null || true
              llvm-nm --defined-only '/work/work/$FLAVOR/vmlinux' > /out/symbols.txt" \
     || die "could not read profile or symbols"
 
 python3 - "$tmp/profile.txt" "$tmp/symbols.txt" "$MIN" "$MIN_SAMPLES" "$MIN_FUNCTIONS" \
-    "$MIN_RATE_RATIO" "$FLAVOR" "$PROFILE.meta" "$ROOT/profiles" "$ACCEPT_DRIFT" <<'PY'
+    "$MIN_RATE_RATIO" "$FLAVOR" "$PROFILE.meta" "$ROOT/profiles" "$ACCEPT_DRIFT" \
+    "$tmp/sections.txt" "$MIN_SUBSYSTEMS" <<'PY'
 import os, re, sys
 
 prof_path, sym_path, min_pct = sys.argv[1], sys.argv[2], float(sys.argv[3])
 min_samples, min_functions = int(sys.argv[4]), int(sys.argv[5])
 min_rate_ratio, flavor, meta_path, profiles = float(sys.argv[6]), sys.argv[7], sys.argv[8], sys.argv[9]
 accept_drift = sys.argv[10] == "1"
+sec_path, min_subsystems = sys.argv[11], int(sys.argv[12])
 hotset_ref = os.path.join(profiles, "hotset-reference.txt")
 prev_meta_path = os.path.join(profiles, "previous.meta")
 
@@ -119,6 +125,34 @@ hotset = sorted(profile, key=profile.get, reverse=True)[:100]
 fn_pct = 100.0 * len(matched) / total_fn
 wt_pct = 100.0 * sum(matched.values()) / total_wt if total_wt else 0.0
 
+psl_bytes = 0
+if os.path.exists(sec_path):
+    for line in open(sec_path, errors='replace'):
+        m = re.match(r'^ProfileSymbolListSection - Offset: \d+, Size: (\d+)', line)
+        if m:
+            psl_bytes = int(m.group(1))
+
+# Core built-in vmlinux domains: catches a degenerate profile dominated by one
+# subsystem even when total sample and function floors pass.
+subsystems = [
+    ("sched",      re.compile(r'(sched|fair|wake_up|enqueue_task|dequeue_task|pick_task|select_task|select_idle|load_avg|psi_)')),
+    ("mm",         re.compile(r'(fault|vma|mas_|mmap|munmap|mprotect|mremap|madvise|zap_|folio|kmem_cache|kmalloc|kfree|slab|rmqueue|alloc_pages|alloc_frozen|shmem_|zswap|shrink_|lru_gen|huge_pmd)')),
+    ("vfs",        re.compile(r'(vfs_|link_path_walk|d_lookup|dput|d_alloc|inode_|fget|fdget|fput|filp_|do_sys_open|statx|getdents|inotify|ext4_|jbd2_|ovl_|squashfs_|posix_lock|fcntl)')),
+    ("block/uring", re.compile(r'(^io_|io_uring|io_wq|^blk_|^bio_|submit_bio|iomap_|loop_)')),
+    ("net",        re.compile(r'(^tcp_|^udp_|^ip_|^ip6_|^ipv6_|^inet_|^unix_|^scm_|^skb_|__skb_|netif_|dev_queue_xmit|net_rx|napi_|gro_|fq_codel|^nf_|mptcp_|sk_filter)')),
+    ("ipc/sync",   re.compile(r'(futex|rt_mutex|rwsem|mutex_|_raw_spin|pipe_|splice|^ep_|epoll|do_sys_poll|timerfd|eventfd)')),
+    ("sec/cgroup", re.compile(r'(^aa_|^apparmor_|seccomp|landlock|security_|cgroup|memcg|css_|^bpf_|__bpf_)')),
+]
+sub_stats = []
+covered_subsystems = 0
+for sname, rx in subsystems:
+    fns = [c for f, c in profile.items() if rx.search(f)]
+    pct = 100.0 * sum(fns) / total_wt if total_wt else 0.0
+    ok_sub = len(fns) >= 15 and pct >= 0.15
+    if ok_sub:
+        covered_subsystems += 1
+    sub_stats.append((sname, len(fns), pct, ok_sub))
+
 print()
 if meta:
     print(f"  recorded from             {meta.get('KRELEASE', '?')} on {meta.get('DATE', '?')}")
@@ -129,6 +163,11 @@ if meta:
 print(f"  functions in profile      {total_fn}")
 print(f"  still present in kernel   {len(matched)}  ({fn_pct:.1f}%)")
 print(f"  sample-weighted match     {wt_pct:.1f}%   <- the number that matters")
+print(f"  cold-symbol list          {'present (' + str(psl_bytes) + ' B)' if psl_bytes > 0 else 'absent (legacy profile)'}")
+print(f"  subsystem breadth         {covered_subsystems}/{len(subsystems)} core domains covered")
+for sname, cnt, pct, ok_sub in sub_stats:
+    mark = "ok  " if ok_sub else "thin"
+    print(f"    {mark}  {sname:12s} {cnt:4d} fns  {pct:6.2f}%")
 print()
 
 if missing:
@@ -147,6 +186,7 @@ with open(os.path.join(profiles, "hotset.txt"), "w") as fh:
     fh.write("".join(f + "\n" for f in hotset))
 if meta:
     meta["SAMPLES"], meta["FUNCTIONS"] = str(total_wt), str(total_fn)
+    meta["SYMBOL_LIST"] = "1" if psl_bytes > 0 else "0"
     with open(meta_path, "w") as fh:
         fh.write("".join(f'{k}="{v}"\n' if " " in v else f"{k}={v}\n" for k, v in meta.items()))
 
@@ -160,15 +200,24 @@ if total_wt < min_samples:
 if total_fn < min_functions:
     print(f"  FAIL  {total_fn} profiled functions is below the {min_functions} floor — the driver mix was narrower than expected")
     fail = True
+if covered_subsystems < min_subsystems:
+    print(f"  FAIL  only {covered_subsystems}/{len(subsystems)} core subsystems covered (need >={min_subsystems}) — training mix is incomplete")
+    fail = True
 
 prev = read_meta(prev_meta_path)
 secs = int(meta.get("RECORDED_SECONDS", 0) or 0)
+period = int(meta.get("PERIOD", 0) or 0)
 prev_secs, prev_samples = int(prev.get("RECORDED_SECONDS", 0) or 0), int(prev.get("SAMPLES", 0) or 0)
+prev_period = int(prev.get("PERIOD", 0) or 0)
 if secs and prev_secs and prev_samples:
     rate, prev_rate = total_wt / secs, prev_samples / prev_secs
-    print(f"  sample rate               {rate:,.0f}/s vs {prev_rate:,.0f}/s shipped ({rate / prev_rate:.2f}x)")
-    if rate < min_rate_ratio * prev_rate:
-        print(f"  FAIL  sample rate is below {min_rate_ratio}x the shipped profile's — the load ran thinner than last time")
+    # Compare branch-normalized activity when PERIOD changed between runs.
+    scale = (period / prev_period) if (period and prev_period) else 1.0
+    ratio = (rate * scale) / prev_rate
+    note = f", period-adjusted {ratio:.2f}x" if scale != 1.0 else f" ({ratio:.2f}x)"
+    print(f"  sample rate               {rate:,.0f}/s vs {prev_rate:,.0f}/s shipped{note}")
+    if ratio < min_rate_ratio:
+        print(f"  FAIL  period-adjusted sample rate is below {min_rate_ratio}x the shipped profile's — the load ran thinner than last time")
         fail = True
 
 # Hotset drift: a recording whose top-100 hot functions differ fundamentally

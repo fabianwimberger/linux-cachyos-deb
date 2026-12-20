@@ -60,6 +60,10 @@
 # read-only mount at /mnt/nvme-ro, the prf-wg WireGuard namespace — all in
 # docs/PROFILING.md. The ROCm phase compiles scripts/profile-gemm.cpp, which
 # profile-release.sh copies next to this script (AUTOFDO_GEMM_CPP overrides).
+# The native kernel-path helpers scripts/profile-kernels.c are compiled once
+# during setup (not recorded) and driven by the VM, IPC, storage, files,
+# network and container phases; profile-release.sh copies the source too
+# (AUTOFDO_KERNELS_C overrides).
 # The NIC phase needs an iperf3 server on another machine,
 # AUTOFDO_NET_PEER=<host>[:<port>], which profile-release.sh starts on the
 # driving host.
@@ -69,9 +73,20 @@ TOTAL=${1:-600}
 END=$(( $(date +%s) + TOTAL ))
 STATE=${AUTOFDO_STATE_DIR:-/var/tmp/profile-load}
 PIDS="$STATE/pids"
+KERNELS_C=${AUTOFDO_KERNELS_C:-/var/tmp/profile-kernels.c}
+KWORK=/var/tmp/prf-kwork
 run() { command -v "$1" >/dev/null 2>&1; }
 
 say() { printf '>> [%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+
+# A compiled helper mode for <seconds>, used to reach built-in vmlinux paths
+# that generic CLI tools miss; returns non-zero when the helper was not built.
+kwork() {
+    local mode=$1 secs=$2
+    shift 2
+    [ -x "$KWORK" ] || return 1
+    timeout $((secs + 15)) "$KWORK" "$mode" "$secs" "$@" >/dev/null 2>&1
+}
 
 rm -rf "$STATE"
 mkdir -p "$PIDS"
@@ -129,7 +144,7 @@ CONTAINERS_NET=prf-net
 PRF_CONTAINERS=(prf-pg prf-redis prf-mosquitto prf-nginx)
 HSA_GFX=
 
-container_up() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$1"; }
+container_up() { grep -qx "$1" <<< "$(docker ps --format '{{.Names}}' 2>/dev/null)"; }
 
 setup_containers() {
     run "docker" || return 0
@@ -172,7 +187,7 @@ setup_containers() {
         local vid_gid render_gid gemm_src
         vid_gid=$(getent group video | cut -d: -f3)
         render_gid=$(getent group render | cut -d: -f3)
-        docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx prf-rocm || \
+        grep -qx prf-rocm <<< "$(docker ps -a --format '{{.Names}}' 2>/dev/null)" || \
             docker create --name prf-rocm --device=/dev/kfd --device=/dev/dri \
                 ${vid_gid:+--group-add "$vid_gid"} ${render_gid:+--group-add "$render_gid"} \
                 rocm/rocm-terminal:latest sleep infinity >/dev/null 2>&1 || true
@@ -256,12 +271,44 @@ clean:
 PY
 }
 
+# Compiled once while setup is unrecorded; each mode is a targeted burst of
+# vmlinux paths generic CLI tools miss (THP splits, futex_waitv/SCM_RIGHTS,
+# raw io_uring, inotify/xattr/locks, MPTCP/cBPF JIT, clone3/Landlock/seccomp).
+setup_kwork() {
+    if run "cc" && [ -f "$KERNELS_C" ]; then
+        if cc -O2 -pthread "$KERNELS_C" -o "$KWORK" >/dev/null; then
+            say "native kernel helpers built: $KWORK"
+            return 0
+        fi
+        say "kernels: could not compile $KERNELS_C"
+    else
+        say "kernels: cc or $KERNELS_C missing"
+    fi
+    rm -f "$KWORK"
+    # Under STRICT=1 a missing helper is a broken setup, not a reason to
+    # record a thinner profile silently.
+    [ "$STRICT" = 1 ] && exit 1
+    return 0
+}
+
 TONE=/var/tmp/prf-tone.wav
+VSRC=/var/tmp/prf-video-src.mp4
+Y4M=/var/tmp/prf-src.y4m
 
 setup_media() {
     run "ffmpeg" || return 0
     timeout 20 ffmpeg -hide_banner -y -f lavfi -i "sine=frequency=440:duration=30" \
         -ar 48000 -ac 2 "$TONE" >/dev/null 2>&1 || true
+    # Pre-render the VAAPI source and the video-phase clip once: encoding them
+    # every lap burns userspace CPU and wall time for almost no kernel samples.
+    timeout 40 ffmpeg -hide_banner -y -f lavfi \
+        -i "testsrc2=size=1920x1080:rate=30:duration=15" \
+        -pix_fmt yuv420p "$Y4M" >/dev/null 2>&1 || true
+    timeout 40 ffmpeg -hide_banner -y -f lavfi \
+        -i "testsrc2=size=1920x1080:rate=30:duration=30" \
+        -f lavfi -i "sine=frequency=440:duration=30" \
+        -pix_fmt yuv420p -c:v libx264 -preset ultrafast -c:a aac \
+        -shortest "$VSRC" >/dev/null 2>&1 || true
 }
 
 teardown() {
@@ -269,7 +316,7 @@ teardown() {
     for f in "$PIDS"/*.pid; do
         [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null
     done
-    rm -rf "$CPROJ" "$TONE"
+    rm -rf "$CPROJ" "$TONE" "$VSRC" "$Y4M" "$KWORK"
     run "docker" || return 0
     # prf-rocm is not torn down: reinstalling rocblas and recompiling the
     # GEMM binary is slow, and it costs nothing idle between runs.
@@ -295,26 +342,30 @@ audio_player() {
 }
 
 phase_cpu() {
-    say "cpu: parallel C build + thread churn"
+    say "cpu: parallel C build + partial/oversubscribed thread churn"
     run "cc" && run "make" && [ -d "$CPROJ" ] || run "sysbench" || return 1
 
     # A parallel build is a heavy fork/exec + page cache + scheduler load;
     # repeated rounds for a sustained window instead of one burst that
     # finishes before the scheduler ever gets under real pressure.
     if run "cc" && run "make" && [ -d "$CPROJ" ]; then
-        build_loop "$(nproc)" 80
+        build_loop "$(nproc)" 50
     fi
     # Thread creation/teardown and mutex contention exercise the scheduler's
-    # wakeup/preemption path directly, distinct from the compile loop above
-    # (which is mostly independent processes, not shared-state threading).
+    # wakeup/preemption path directly. Half the core count leaves idle CPUs for
+    # wakeup placement, while oversubscription forces migration and preemption.
     if run "sysbench"; then
-        timeout 30 sysbench threads --threads=64 --time=20 run >/dev/null 2>&1 || true
+        local cores
+        cores=$(nproc)
+        [ "$cores" -ge 2 ] || cores=2
+        timeout 20 sysbench threads --threads=$((cores / 2)) --time=10 run >/dev/null 2>&1 || true
+        timeout 25 sysbench threads --threads=$((cores * 2)) --time=15 run >/dev/null 2>&1 || true
     fi
 }
 
 phase_vm() {
-    say "vm: page faults, mmap/munmap, brk, memfd, fork with mappings"
-    run "stress-ng" || return 1
+    say "vm: page faults, mmap/munmap, brk, memfd, fork with mappings + THP/PMD/mprotect/mremap/COW"
+    local ok=
     # Every one of these is a kernel-side VM path that ordinary applications
     # hit constantly (allocator arenas and heap growth, JIT heaps, file
     # mappings, memfd buffers shared between Wayland clients and the
@@ -323,20 +374,36 @@ phase_vm() {
     # /proc/self/smaps in its loop, so seq_printf formatting took over the
     # profile's hot set. Not --mremap, --mprotect or --vma either: each spends
     # half its time in one allocator or lock path.
-    timeout 45 stress-ng --fault 2 --mmap 2 --brk 1 --memfd 1 --mmapfork 1 \
-        --timeout 30s --quiet >/dev/null 2>&1 || true
+    if run "stress-ng"; then
+        timeout 35 stress-ng --fault 2 --mmap 2 --brk 1 --memfd 1 --mmapfork 1 \
+            --timeout 20s --quiet >/dev/null 2>&1 || true
+        ok=1
+    fi
+    # Native helper: 2 MiB THP faults and huge-zero-folio reads, PMD splits via
+    # 4 KiB MADV_DONTNEED/MADV_FREE holes, maple-tree split/merge via mprotect,
+    # mremap growth, shmem MADV_HUGEPAGE, and COW fork faults.
+    kwork vm 12 && ok=1
+    [ -n "$ok" ]
 }
 
 phase_ipc() {
-    say "ipc: pipes, futexes, switches, epoll/poll, sockets, timers, signals, fork/exec"
-    run "stress-ng" || return 1
+    say "ipc: pipes, futexes, switches, epoll/poll, sockets, timers, signals, fork/exec + futex_waitv/ntsync/SCM_RIGHTS"
+    local ok=
     # Event loops (timerfd, eventfd, poll) and signals are what every GUI
     # toolkit, runtime and service manager spends its idle-to-busy
-    # transitions in, next to the classic pipe/futex/socket IPC.
-    timeout 60 stress-ng --pipe 2 --futex 2 --switch 2 --epoll 1 --poll 1 \
-        --sock 2 --sockpair 1 --udp 1 --timerfd 1 --eventfd 1 --signal 1 \
-        --fork 2 --exec 2 \
-        --timeout 45s --quiet >/dev/null 2>&1 || true
+    # transitions in, next to the classic pipe/futex/socket IPC. Kept shorter
+    # than before because it packed far more kernel samples than the rest.
+    if run "stress-ng"; then
+        timeout 32 stress-ng --pipe 2 --futex 2 --switch 2 --epoll 1 --poll 1 \
+            --sock 2 --sockpair 1 --udp 1 --timerfd 1 --eventfd 1 --signal 1 \
+            --fork 2 --exec 2 \
+            --timeout 18s --quiet >/dev/null 2>&1 || true
+        ok=1
+    fi
+    # Native helper: futex_waitv multi-waiter sync, /dev/ntsync ioctls when
+    # present, and AF_UNIX stream/seqpacket epoll loops passing SCM_RIGHTS.
+    kwork ipc 10 && ok=1
+    [ -n "$ok" ]
 }
 
 phase_memory_pressure() {
@@ -369,10 +436,17 @@ PY
 }
 
 phase_storage() {
-    say "storage: direct/buffered, libaio/io_uring, fsync, tmpfs"
+    say "storage: direct/buffered, libaio/io_uring, fsync, tmpfs + native io_uring socket/file loops"
     run "fio" || return 1
-    local tmp
+    local tmp ktmp='' kpid=''
     fio_run() { timeout $(( $1 + 30 )) fio --name=prf --time_based --runtime="$1" --group_reporting "${@:2}" >/dev/null 2>&1 || true; }
+
+    # Native raw io_uring worker: socket POLL_ADD + SEND/RECV and buffered file
+    # OPENAT/WRITE/READ/STATX/FSYNC. Runs alongside the fio jobs.
+    if [ -x "$KWORK" ] && ktmp=$(mktemp -d -p /var/tmp .prf-kwork.XXXXXX); then
+        kwork uring 20 "$ktmp" &
+        kpid=$!
+    fi
 
     # $HOME, not /home: /home itself is root:root 755, so writing there as a
     # regular user fails with EACCES before fio does any real I/O.
@@ -380,12 +454,13 @@ phase_storage() {
         tmp=$(mktemp -d -p "$HOME" .prf-fio.XXXXXX)
         # Direct I/O through both submission engines: libaio is what older
         # databases use, io_uring what current ones and most runtimes do.
-        fio_run 30 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --ioengine=libaio
-        fio_run 30 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --ioengine=io_uring
+        # Two jobs keep more than one queue pair active on a multi-core host.
+        fio_run 30 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --numjobs=2 --ioengine=libaio
+        fio_run 30 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --numjobs=2 --ioengine=io_uring
         # Buffered writes with periodic fsync: page cache, dirty tracking,
         # writeback and journal commit, which almost every application that
         # saves anything goes through and direct I/O skips entirely.
-        fio_run 30 --directory="$tmp" --size=1g --bs=16k --rw=randwrite --direct=0 --fsync=32 --ioengine=psync
+        fio_run 30 --directory="$tmp" --size=1g --bs=16k --rw=randwrite --direct=0 --fsync=32 --numjobs=2 --ioengine=psync
         # Buffered sequential read after dropping the file's cached pages:
         # readahead and page-cache fill rather than a cache hit.
         fio_run 25 --directory="$tmp" --size=2g --bs=1m --rw=read --direct=0 --invalidate=1 --ioengine=psync
@@ -396,9 +471,13 @@ phase_storage() {
     # page cache + VFS, no block layer or storage driver at all.
     if [ -d /dev/shm ]; then
         tmp=$(mktemp -d -p /dev/shm)
-        fio_run 20 --directory="$tmp" --size=512m --bs=4k --rw=randread --direct=0 --iodepth=32 --ioengine=libaio
-        fio_run 20 --directory="$tmp" --size=512m --bs=4k --rw=randwrite --direct=0 --iodepth=32 --ioengine=io_uring
+        fio_run 15 --directory="$tmp" --size=512m --bs=4k --rw=randread --direct=0 --iodepth=32 --numjobs=2 --ioengine=libaio
+        fio_run 15 --directory="$tmp" --size=512m --bs=4k --rw=randwrite --direct=0 --iodepth=32 --numjobs=2 --ioengine=io_uring
         rm -rf "$tmp"
+    fi
+    if [ -n "$kpid" ]; then
+        wait "$kpid" || true
+        rm -rf "$ktmp"
     fi
 }
 
@@ -415,12 +494,12 @@ phase_storage_multifs() {
         # mountpoint here, so this quietly covers only what was prepared.
         mountpoint -q "$mnt" 2>/dev/null || continue
         found=1
-        (cd "$mnt" && timeout 40 fio --name=prf --size=512m --bs=4k \
+        (cd "$mnt" && timeout 30 fio --name=prf --size=512m --bs=4k \
             --rw=randrw --rwmixread=70 --ioengine=libaio --direct=1 --iodepth=16 \
-            --time_based --runtime=20 --group_reporting >/dev/null 2>&1) || true
-        (cd "$mnt" && timeout 30 fio --name=prf --size=256m --bs=4k \
+            --time_based --runtime=15 --group_reporting >/dev/null 2>&1) || true
+        (cd "$mnt" && timeout 25 fio --name=prf --size=256m --bs=4k \
             --rw=randwrite --ioengine=psync --direct=0 --fsync=16 \
-            --time_based --runtime=10 --group_reporting >/dev/null 2>&1) || true
+            --time_based --runtime=8 --group_reporting >/dev/null 2>&1) || true
         rm -f "$mnt"/prf* 2>/dev/null
     done
     [ -n "$found" ]
@@ -447,11 +526,10 @@ phase_storage_nvme_readonly() {
 phase_gpu_vaapi() {
     say "gpu: VAAPI h264+av1 encode, then decode the result back"
     run "ffmpeg" && [ -e /dev/dri/renderD128 ] || return 1
-    # /var/tmp: the 1080p y4m is ~1.4 GB, which on a tmpfs /tmp would sit in
-    # RAM for the length of the phase.
-    local src=/var/tmp/prf-src.y4m enc out
-    timeout 30 ffmpeg -hide_banner -y -f lavfi -i testsrc2=size=1920x1080:rate=30:duration=15 \
-        -pix_fmt yuv420p "$src" >/dev/null 2>&1 || true
+    # The 1080p y4m (~1.4 GB) was rendered once during unrecorded setup, in
+    # /var/tmp so it does not sit in a tmpfs /tmp.
+    local src=$Y4M enc out
+    [ -s "$src" ] || { say "gpu: pre-rendered $src missing, skipping"; return 1; }
     for enc in h264_vaapi av1_vaapi; do
         out=/var/tmp/prf-$enc.mp4
         timeout 40 ffmpeg -hide_banner -y -vaapi_device /dev/dri/renderD128 \
@@ -463,22 +541,31 @@ phase_gpu_vaapi() {
             -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 -hwaccel_output_format vaapi \
             -i "$out" -f null - >/dev/null 2>&1 || true
     done
-    rm -f "$src" /var/tmp/prf-*_vaapi.mp4 2>/dev/null
+    rm -f /var/tmp/prf-*_vaapi.mp4 2>/dev/null
 }
 
 phase_net_loopback() {
-    say "network: iperf3 loopback, TCP over IPv4 and IPv6, UDP"
+    say "network: iperf3 loopback, TCP over IPv4 and IPv6, UDP + MPTCP/cBPF sendmmsg"
     run "iperf3" || return 1
+    local ok='' kpid=''
+    # Native helper: IPPROTO_MPTCP streams, SO_ATTACH_FILTER cBPF->eBPF JIT,
+    # and batched UDP sendmmsg/recvmmsg; overlaps the socket stress below.
+    if [ -x "$KWORK" ]; then
+        kwork net 15 &
+        kpid=$!
+    fi
     # Looping back is worthless for NIC drivers, but still exercises the TCP
     # and UDP stacks of both address families; phase_net_nic covers the NIC.
     iperf3_server loopback -p 5201
-    local ok=
     timeout 35 iperf3 -c 127.0.0.1 -p 5201 -t 25 -P 4 >/dev/null 2>&1 && ok=1
     timeout 25 iperf3 -c ::1 -p 5201 -t 15 -P 2 >/dev/null 2>&1 && ok=1
     # Unthrottled small datagrams: the per-packet UDP path that QUIC, games
     # and voice calls live in, as opposed to TCP's large segments.
     timeout 20 iperf3 -c 127.0.0.1 -p 5201 -u -b 0 -l 1400 -t 10 >/dev/null 2>&1 && ok=1
     iperf3_stop loopback
+    if [ -n "$kpid" ]; then
+        wait "$kpid" || true
+    fi
     [ -n "$ok" ]
 }
 
@@ -540,8 +627,11 @@ phase_db() {
     if container_up prf-pg; then
         # TPC-B-like read/write transactions: WAL fsync, shared-buffer
         # contention and client/server socket round trips, the pattern a real
-        # database spends its kernel time in.
-        timeout 70 docker exec prf-pg pgbench -U postgres -c 8 -j 4 -T 45 postgres \
+        # database spends its kernel time in. A client container on the
+        # bridge reaches prf-pg over veth/bridge/netfilter instead of the
+        # container-local Unix socket docker exec would use.
+        timeout 75 docker run --rm --network "$CONTAINERS_NET" postgres:18-alpine \
+            pgbench -h prf-pg -U postgres -c 8 -j 4 -T 45 postgres \
             >/dev/null 2>&1 && ok=1
     fi
     if run "redis-benchmark" && container_up prf-redis; then
@@ -554,16 +644,16 @@ phase_web() {
     say "web: nginx epoll server under wrk (keep-alive, sendfile, connection churn, IPv6)"
     run "wrk" && container_up prf-nginx || return 1
     local url=http://127.0.0.1:18080 ok=
-    timeout 25 wrk -t4 -c64 -d15s "$url/" >/dev/null 2>&1 && ok=1
-    timeout 25 wrk -t4 -c32 -d15s "$url/1m.bin" >/dev/null 2>&1 && ok=1
+    timeout 20 wrk -t4 -c64 -d10s "$url/" >/dev/null 2>&1 && ok=1
+    timeout 20 wrk -t4 -c32 -d10s "$url/1m.bin" >/dev/null 2>&1 && ok=1
     # A new TCP connection per request: accept, TIME_WAIT and port reuse.
-    timeout 25 wrk -t4 -c64 -d15s -H 'Connection: close' "$url/" >/dev/null 2>&1 && ok=1
-    timeout 25 wrk -t4 -c64 -d15s "http://[::1]:18080/" >/dev/null 2>&1 && ok=1
+    timeout 20 wrk -t4 -c64 -d10s -H 'Connection: close' "$url/" >/dev/null 2>&1 && ok=1
+    timeout 20 wrk -t4 -c64 -d10s "http://[::1]:18080/" >/dev/null 2>&1 && ok=1
     [ -n "$ok" ]
 }
 
 phase_files() {
-    say "files: small-file tree create, scan, cold read, git, copy, delete"
+    say "files: small-file tree create, scan, cold read, git, copy, delete + native inotify/xattr/locks"
     run "python3" || return 1
     # 20k files of up to 16 KiB over 400 directories: the shape of a source
     # checkout or a document library, where path lookup, the dentry and inode
@@ -571,10 +661,20 @@ phase_files() {
     # desktop and developer tools (IDEs, git, file managers, indexers, package
     # managers) spend their kernel time here rather than in bulk I/O. One
     # cycle takes seconds on fast storage, so cycles repeat for a fixed time.
-    local end=$(( $(date +%s) + 75 )) ok=''
+    local end=$(( $(date +%s) + 55 )) ok='' ktmp='' kpid=''
+    # Native helper: live inotify watcher + parallel getdents64, statx, xattr,
+    # fallocate, atomic renameat2, copy_file_range, fcntl/flock locks.
+    if [ -x "$KWORK" ] && ktmp=$(mktemp -d -p /var/tmp .prf-kwork.XXXXXX); then
+        kwork vfs 25 "$ktmp" &
+        kpid=$!
+    fi
     while [ "$(date +%s)" -lt "$end" ]; do
         files_cycle && ok=1
     done
+    if [ -n "$kpid" ]; then
+        wait "$kpid" || true
+        rm -rf "$ktmp"
+    fi
     [ -n "$ok" ]
 }
 
@@ -582,16 +682,25 @@ files_cycle() {
     local tree
     tree=$(mktemp -d -p "$HOME" .prf-files.XXXXXX)
     timeout 60 python3 - "$tree" <<'PY' || { rm -rf "$tree"; return 1; }
-import os, random, sys
+import os, sys
+from concurrent.futures import ThreadPoolExecutor
 
-root, rnd = sys.argv[1], random.Random()
-blob = os.urandom(1 << 14)
-for d in range(400):
+root = sys.argv[1]
+# Compressible source-like text, not random bytes: git and tar should spend
+# time in syscalls/page cache, not userspace zlib/entropy generation.
+blob = (b"/* prf training source: dentry, inode and page-cache exercise */\n" * 300)[: 1 << 14]
+
+def make_dir(d):
     path = os.path.join(root, f"d{d // 20}", f"s{d}")
     os.makedirs(path, exist_ok=True)
+    base = d * 50
     for f in range(50):
+        size = 1 + ((base + f) * 40503) % ((1 << 14) - 1)
         with open(os.path.join(path, f"f{f}.txt"), "wb") as fh:
-            fh.write(blob[:rnd.randrange(1 << 14)])
+            fh.write(blob[:size])
+
+with ThreadPoolExecutor(max_workers=8) as ex:
+    list(ex.map(make_dir, range(400)))
 PY
     timeout 30 find "$tree" -type f -newer "$tree" >/dev/null 2>&1
     timeout 30 ls -lR "$tree" >/dev/null 2>&1
@@ -621,27 +730,57 @@ PY
 }
 
 phase_containers() {
-    say "containers: run churn (namespaces, cgroups, overlayfs, veth, seccomp) + offline build"
+    say "containers: parallel run churn (namespaces, cgroups, overlayfs, veth, seccomp) + offline build + clone3/pidfd/landlock/seccomp"
     run "docker" || return 1
-    local i ok='' ctx
-    for i in $(seq 1 15); do
-        timeout 20 docker run --rm --network none alpine:latest true >/dev/null 2>&1 && ok=1
+    local i ok='' ctx kpid='' pids=() mark
+    # Native helper: clone3(CLONE_PIDFD) + epoll/waitid(P_PIDFD) + close_range
+    # + Landlock rulesets + seccomp-BPF filters, overlapping the churn.
+    if [ -x "$KWORK" ]; then
+        kwork sandbox 20 &
+        kpid=$!
+    fi
+    mark=$(mktemp -d -p /tmp .prf-ok.XXXXXX)
+
+    # Four at a time: concurrent namespace/cgroup/overlay setup and teardown
+    # stresses the kernel paths instead of waiting on one container startup.
+    for i in $(seq 1 16); do
+        (timeout 20 docker run --rm --network none alpine:latest true >/dev/null 2>&1 \
+            && : > "$mark/ok") &
+        pids+=($!)
+        if [ $((i % 4)) -eq 0 ]; then
+            wait "${pids[@]}"
+            pids=()
+        fi
     done
+    [ "${#pids[@]}" -eq 0 ] || wait "${pids[@]}"
+    pids=()
     # The default bridge adds a veth pair and NAT rules per container.
-    for i in $(seq 1 10); do
-        timeout 20 docker run --rm alpine:latest sh -c 'cat /proc/self/status /proc/net/dev' >/dev/null 2>&1 && ok=1
+    for i in $(seq 1 8); do
+        (timeout 20 docker run --rm alpine:latest sh -c 'cat /proc/self/status /proc/net/dev' >/dev/null 2>&1 \
+            && : > "$mark/ok") &
+        pids+=($!)
+        if [ $((i % 4)) -eq 0 ]; then
+            wait "${pids[@]}"
+            pids=()
+        fi
     done
+    [ "${#pids[@]}" -eq 0 ] || wait "${pids[@]}"
+    [ -e "$mark/ok" ] && ok=1
     # A build with a context of hundreds of files and no network access:
     # context transfer, layer snapshots and overlayfs copy-up.
     if [ -d "$CPROJ/src" ]; then
         ctx=$(mktemp -d -p /var/tmp)
-        cp -r "$CPROJ/src" "$ctx/src"
+        cp -R "$CPROJ/src" "$ctx/src"
         printf 'FROM alpine:latest\nCOPY . /ctx\nRUN find /ctx -type f -exec cat {} + > /dev/null && tar -czf /tmp/ctx.tgz /ctx && cp -r /ctx /ctx2 && rm -rf /ctx2\n' \
             > "$ctx/Dockerfile"
         timeout 90 docker build -q --no-cache -t prf-build:latest "$ctx" >/dev/null 2>&1 && ok=1
         docker rmi prf-build:latest >/dev/null 2>&1
         rm -rf "$ctx"
     fi
+    if [ -n "$kpid" ]; then
+        wait "$kpid" || true
+    fi
+    rm -rf "$mark"
     [ -n "$ok" ]
 }
 
@@ -652,7 +791,8 @@ phase_mixed() {
     # writeback competing with reads. Serial phases never produce that.
     local pids=() tmp=
     if run "docker" && container_up prf-pg; then
-        timeout 60 docker exec prf-pg pgbench -U postgres -c 4 -j 2 -T 50 postgres >/dev/null 2>&1 &
+        timeout 75 docker run --rm --network "$CONTAINERS_NET" postgres:18-alpine \
+            pgbench -h prf-pg -U postgres -c 4 -j 2 -T 50 postgres >/dev/null 2>&1 &
         pids+=($!)
     fi
     if run "wrk" && container_up prf-nginx; then
@@ -678,15 +818,15 @@ phase_mqtt() {
     say "mqtt: pub/sub burst"
     run "mosquitto_pub" && run "mosquitto_sub" || return 1
     container_up prf-mosquitto || return 1
-    # A burst of 1000 short-lived publishers takes about two seconds, so bursts
-    # repeat for a fixed time, like the files phase.
-    local subpid i end=$(( $(date +%s) + 30 ))
+    # One persistent publisher connection reads messages from stdin (-l),
+    # rather than fork/execing mosquitto_pub for every message.
+    local subpid end=$(( $(date +%s) + 30 ))
     timeout 40 mosquitto_sub -h 127.0.0.1 -p 11883 -t 'prf/#' >/dev/null 2>&1 &
     subpid=$!
     while [ "$(date +%s)" -lt "$end" ]; do
-        for i in $(seq 1 1000); do
-            mosquitto_pub -h 127.0.0.1 -p 11883 -t "prf/sensor/$((i % 10))" -m "{\"v\":$i}" >/dev/null 2>&1 || true
-        done
+        awk 'BEGIN { for (i = 0; i < 500; i++) printf "{\"v\":%d}\n", i }' \
+            | timeout 10 mosquitto_pub -h 127.0.0.1 -p 11883 -t 'prf/sensor' -l >/dev/null 2>&1 || true
+        sleep 0.5
     done
     kill "$subpid" 2>/dev/null
     wait "$subpid" 2>/dev/null || true
@@ -695,14 +835,20 @@ phase_mqtt() {
 phase_dns() {
     say "dns: resolver query burst"
     run "dig" || return 1
-    # Mostly answered from the local resolver's cache, so 100 queries take
-    # about a second; bursts repeat for a fixed time.
-    local domains=(github.com wikipedia.org google.com cloudflare.com kernel.org) i end=$(( $(date +%s) + 20 ))
+    # Batch files feed one dig process per stream instead of fork/execing dig
+    # per query; four streams keep the local resolver concurrently busy.
+    local qfile i pids=() end=$(( $(date +%s) + 20 ))
+    qfile=$(mktemp)
+    awk 'BEGIN { split("github.com wikipedia.org google.com cloudflare.com kernel.org", d, " "); for (i = 0; i < 2000; i++) print d[(i % 5) + 1], "A" }' > "$qfile"
     while [ "$(date +%s)" -lt "$end" ]; do
-        for i in $(seq 1 100); do
-            dig +short +time=2 +tries=1 "${domains[$((i % ${#domains[@]}))]}" >/dev/null 2>&1 || true
+        pids=()
+        for i in 1 2 3 4; do
+            timeout 5 dig +short +time=2 +tries=1 -f "$qfile" >/dev/null 2>&1 &
+            pids+=($!)
         done
+        wait "${pids[@]}" || true
     done
+    rm -f "$qfile"
 }
 
 phase_wireguard() {
@@ -714,7 +860,7 @@ phase_wireguard() {
     # namespace would route over lo and never encrypt anything.
     local peer=${AUTOFDO_WG_PEER:-10.99.0.2}
     timeout 10 ping -c 20 -i 0.2 "$peer" >/dev/null 2>&1 || true
-    timeout 50 iperf3 -c "$peer" -p 5202 -t 45 >/dev/null 2>&1
+    timeout 40 iperf3 -c "$peer" -p 5202 -t 30 >/dev/null 2>&1
 }
 
 phase_desktop() {
@@ -758,21 +904,13 @@ phase_desktop() {
 phase_video() {
     say "video: mpv hw-decoded local clip playback"
     desktop_ready || { say "video: no live graphical session, skipping"; return 1; }
-    run "mpv" && run "ffmpeg" || return 1
-    local src=/var/tmp/prf-video-src.mp4 rc=1
-    timeout 40 ffmpeg -hide_banner -y -f lavfi -i testsrc2=size=1920x1080:rate=30:duration=45 \
-        -f lavfi -i sine=frequency=440:duration=45 \
-        -pix_fmt yuv420p -c:v libx264 -preset ultrafast -c:a aac \
-        -shortest "$src" >/dev/null 2>&1 || true
-    if [ -s "$src" ]; then
-        # Real window, not --no-video: decode target is the display
-        # compositor, not an offscreen surface.
-        timeout 55 mpv --hwdec=vaapi --geometry=1280x720 \
-            --really-quiet --no-terminal "$src" >/dev/null 2>&1
-        rc=0
-    fi
-    rm -f "$src"
-    return "$rc"
+    run "mpv" || return 1
+    local src=$VSRC
+    [ -s "$src" ] || { say "video: pre-rendered $src missing, skipping"; return 1; }
+    # Real window, not --no-video: decode target is the display compositor, not
+    # an offscreen surface.
+    timeout 40 mpv --hwdec=vaapi --geometry=1280x720 \
+        --really-quiet --no-terminal "$src" >/dev/null 2>&1
 }
 
 phase_browser() {
@@ -794,12 +932,9 @@ phase_browser() {
         "https://www.twitch.tv:30"
         "https://fast.com:40"
     )
-    local entry url dwell
-    for entry in "${sites[@]}"; do
-        stopping && break
-        url=${entry%:*}
-        dwell=${entry##*:}
-        timeout "$((dwell + 15))" "$SELENIUM_PY" - "$url" "$dwell" <<'PY' >/dev/null 2>&1 || true
+    # One Firefox/geckodriver session visits every page: restarting the browser
+    # per site spent most of the phase on cold-launch setup instead of browsing.
+    timeout 300 "$SELENIUM_PY" - "$STATE/stop" "${sites[@]}" >/dev/null 2>&1 <<'PY'
 import os, sys, time
 from selenium import webdriver
 from selenium.webdriver.firefox.options import Options
@@ -814,25 +949,37 @@ if os.path.exists(snap_ff):
 opts.add_argument("-width=1280")
 opts.add_argument("-height=800")
 
+stop_path = sys.argv[1]
+sites = sys.argv[2:]
 driver = webdriver.Firefox(options=opts)
 try:
-    url, dwell = sys.argv[1], float(sys.argv[2])
-    driver.get(url)
-    time.sleep(3)
-    remaining = dwell - 3
-    if remaining > 0:
-        # A long dwell means "let a stream/test run", not "scroll a page".
+    driver.set_page_load_timeout(20)
+    for entry in sites:
+        if os.path.exists(stop_path):
+            break
+        url, dwell_s = entry.rsplit(":", 1)
+        dwell = float(dwell_s)
+        try:
+            driver.get(url)
+        except Exception:
+            continue
+        end = time.monotonic() + dwell
         if dwell >= 15:
-            time.sleep(remaining)
+            # A long dwell means "let a stream/test run", not "scroll a page";
+            # poll stop so a driver-initiated shutdown is not held up for all.
+            while time.monotonic() < end:
+                if os.path.exists(stop_path):
+                    break
+                time.sleep(min(1.0, max(0.0, end - time.monotonic())))
         else:
-            steps = max(1, int(remaining / 0.5))
-            for _ in range(steps):
+            while time.monotonic() < end:
+                if os.path.exists(stop_path):
+                    break
                 driver.execute_script("window.scrollBy(0, 400)")
                 time.sleep(0.5)
 finally:
     driver.quit()
 PY
-    done
 }
 
 # Ran/skipped tracking: phases return 0 when their workload ran, non-zero when
@@ -892,6 +1039,7 @@ strict_check() {
         run "pw-play" || run "paplay" || missing+=("pw-play|paplay")
     fi
     [ "${#missing[@]}" -eq 0 ] || { say "strict: missing tools: ${missing[*]}"; exit 1; }
+    [ -f "$KERNELS_C" ] || { say "strict: $KERNELS_C missing (profile-release copies scripts/profile-kernels.c)"; exit 1; }
     say "strict: all core training tools present"
 }
 
@@ -902,10 +1050,11 @@ strict_check() {
 trap teardown EXIT
 trap 'exit 143' TERM INT HUP
 
-say "setting up containers, build tree and media"
+say "setting up containers, build tree, media and native helpers"
 setup_containers
 setup_cproj
 setup_media
+setup_kwork
 touch "$STATE/ready"
 say "setup done, load running until $STATE/stop exists (max ${TOTAL}s)"
 
@@ -918,9 +1067,6 @@ while ! stopping; do
     say "lap $lap, starting at ${PLAN[$offset]}"
     for i in $(seq 0 $(( ${#PLAN[@]} - 1 ))); do
         name=${PLAN[$(( (offset + i) % ${#PLAN[@]} ))]}
-        # Every other lap only: every lap would let reclaim and swap churn
-        # crowd the steady-state mix out of sample weight.
-        [ "$name" = memory_pressure ] && [ "${#PLAN[@]}" -gt 1 ] && (( lap % 2 )) && continue
         ph "$name"
     done
 done

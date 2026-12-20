@@ -38,16 +38,16 @@ IMAGE=${IMAGE:-linux-cachyos-deb:$UBUNTU_SERIES}
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE missing — run: make image"
 indocker() { docker run --rm -v "$ROOT:/work" -w /work --user "$(id -u):$(id -g)" "$IMAGE" "$@"; }
 
-# AMD PMCx0C4, Retired Taken Branch Instructions, kernel side only. The kernel
-# documentation names this RETIRED_TAKEN_BRANCH_INSTRUCTIONS and reaches it via
-# --pfm-events, which Ubuntu's perf is not built with; the raw encoding needs no
-# libpfm4. Intel's equivalent is BR_INST_RETIRED.NEAR_TAKEN, r20c4.
-EVENT=${AUTOFDO_EVENT:-r0c4}
-# One sample per this many taken branches. Prime, so the sampling interval
-# cannot lock step with a loop whose trip count divides a round number and
-# keep landing on the same branch. Lower is more detail and a much larger
-# perf.data.
-PERIOD=${AUTOFDO_PERIOD:-1000003}
+# AMD PMCx0C4 (RETIRED_TAKEN_BRANCH_INSTRUCTIONS) or Intel's built-in
+# BR_INST_RETIRED.NEAR_TAKEN, kernel side only. Ubuntu's perf is built without
+# libpfm4 (--pfm-events), so AMD uses the raw encoding; auto-detected below
+# when AUTOFDO_EVENT is unset.
+EVENT=${AUTOFDO_EVENT:-}
+# One sample per this many taken branches (500009 is the prime recommended in
+# Documentation/dev-tools/autofdo.rst). Prime, so the sampling interval cannot
+# lock step with a loop whose trip count divides a round number and keep
+# landing on the same branch.
+PERIOD=${AUTOFDO_PERIOD:-500009}
 # llvm-profgen holds the whole vmlinux plus one segment's trace; a few GB each.
 CONVERT_JOBS=${AUTOFDO_CONVERT_JOBS:-2}
 
@@ -81,7 +81,16 @@ fetch() {
 }
 
 say "checking $TARGET"
-run 'grep -qE "amd_lbr_v2| brs " /proc/cpuinfo || { echo "no AMD LBR/BRS: AutoFDO needs Zen 3 with BRS or Zen 4+ with amd_lbr_v2" >&2; exit 1; }
+detected_event=$(run '
+     ev=
+     if grep -qE "amd_lbr_v2| brs " /proc/cpuinfo; then
+         ev=r0c4
+     elif grep -q "GenuineIntel" /proc/cpuinfo && compgen -G "/sys/bus/event_source/devices/cpu*/caps/branches" >/dev/null; then
+         ev=BR_INST_RETIRED.NEAR_TAKEN
+     else
+         echo "no hardware branch stack: AutoFDO needs AMD Zen 3 (BRS) / Zen 4+ (amd_lbr_v2) or Intel LBR" >&2
+         exit 1
+     fi
      command -v perf >/dev/null || { echo "perf not installed (apt install linux-tools-generic)" >&2; exit 1; }
      command -v zstd >/dev/null || { echo "zstd not installed" >&2; exit 1; }
      [ "$(sysctl -n kernel.perf_event_paranoid)" -le 0 ] || { echo "kernel.perf_event_paranoid must be <= 0; run: sudo sysctl -w kernel.perf_event_paranoid=-1" >&2; exit 1; }
@@ -91,12 +100,13 @@ run 'grep -qE "amd_lbr_v2| brs " /proc/cpuinfo || { echo "no AMD LBR/BRS: AutoFD
      # vmlinux, and the profile is silently worthless rather than wrong in any
      # visible way — perf only warns. Refuse instead.
      [ "$(sysctl -n kernel.kptr_restrict)" -eq 0 ] || { echo "kernel.kptr_restrict must be 0 so perf can record the KASLR relocation symbol; run: sudo sysctl -w kernel.kptr_restrict=0" >&2; exit 1; }
-     # io_uring rings are charged against RLIMIT_MEMLOCK; at the 8 MB default
-     # fio'"'"'s io_uring jobs fail with ENOMEM and the load skips them silently.
+     # io_uring rings and perf -m 4M buffers are charged against RLIMIT_MEMLOCK;
+     # at the 8 MB default fio'"'"'s io_uring jobs fail with ENOMEM and skip silently.
      [ "$(ulimit -l)" = unlimited ] || { echo "memlock limit is $(ulimit -l) KB; io_uring jobs would fail — see docs/PROFILING.md, base setup" >&2; exit 1; }
      grep -qE "^0+ " /proc/kallsyms && { echo "/proc/kallsyms reads as zeroes; kernel addresses are hidden and the profile cannot be mapped to vmlinux" >&2; exit 1; }
-     true' \
+     echo "$ev"') \
     || die "target is not ready to profile"
+[ -n "$EVENT" ] || EVENT=$detected_event
 
 grep -q '^CONFIG_AUTOFDO_CLANG=y' "$OBJDIR/.config" \
     || die "work/$FLAVOR/.config lacks CONFIG_AUTOFDO_CLANG=y — a profile from an uninstrumented kernel is not usable"
@@ -193,11 +203,20 @@ cat "$ROOT/profiles/traces"/*.hist | sort -n > "$ROOT/profiles/samples.hist" \
     || die "segment sample histograms missing from the transferred traces"
 
 say "converting $segments segment(s), $CONVERT_JOBS at a time"
+# --format=extbinary --populate-profile-symbol-list records vmlinux's full
+# function list so Clang marks unsampled vmlinux functions truly cold (0) while
+# leaving .ko module symbols unknown (-1). --load-function-from-symbol covers
+# .S assembly routines lacking DWARF subprograms under -gmlt, and
+# --infer-missing-frames reconstructs frames elided by -O3/ThinLTO tail calls.
 seq 1 "$segments" | xargs -P "$CONVERT_JOBS" -I{} \
     docker run --rm -v "$ROOT:/work" -w /work --user "$(id -u):$(id -g)" "$IMAGE" bash -c '
         set -euo pipefail
         zstd -d -q -f "profiles/traces/{}.script.zst" -o "profiles/traces/{}.script"
-        llvm-profgen --kernel --binary="work/$0/vmlinux" \
+        llvm-profgen --kernel --format=extbinary \
+            --populate-profile-symbol-list \
+            --load-function-from-symbol \
+            --infer-missing-frames \
+            --binary="work/$0/vmlinux" \
             --perfscript="profiles/traces/{}.script" -o "profiles/parts/{}.afdo"
         rm -f "profiles/traces/{}.script"
         [ -s "profiles/parts/{}.afdo" ]' "$FLAVOR" \
@@ -205,7 +224,7 @@ seq 1 "$segments" | xargs -P "$CONVERT_JOBS" -I{} \
 rm -rf "$ROOT/profiles/traces"
 
 say "merging $segments profile(s)"
-indocker bash -c "llvm-profdata merge --sample -o '/work/$AUTOFDO_PROFILE' /work/profiles/parts/*.afdo" \
+indocker bash -c "llvm-profdata merge --sample --extbinary -o '/work/$AUTOFDO_PROFILE' /work/profiles/parts/*.afdo" \
     || die "llvm-profdata merge failed"
 rm -rf "$ROOT/profiles/parts"
 
