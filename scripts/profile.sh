@@ -205,16 +205,14 @@ cat "$ROOT/profiles/traces"/*.hist | sort -n > "$ROOT/profiles/samples.hist" \
 say "converting $segments segment(s), $CONVERT_JOBS at a time"
 # --format=extbinary --populate-profile-symbol-list records vmlinux's full
 # function list so Clang marks unsampled vmlinux functions truly cold (0) while
-# leaving .ko module symbols unknown (-1). --load-function-from-symbol covers
-# .S assembly routines lacking DWARF subprograms under -gmlt, and
-# --infer-missing-frames reconstructs frames elided by -O3/ThinLTO tail calls.
+# leaving .ko module symbols unknown (-1). --infer-missing-frames reconstructs
+# frames elided by -O3/ThinLTO tail calls.
 seq 1 "$segments" | xargs -P "$CONVERT_JOBS" -I{} \
     docker run --rm -v "$ROOT:/work" -w /work --user "$(id -u):$(id -g)" "$IMAGE" bash -c '
         set -euo pipefail
         zstd -d -q -f "profiles/traces/{}.script.zst" -o "profiles/traces/{}.script"
         llvm-profgen --kernel --format=extbinary \
             --populate-profile-symbol-list \
-            --load-function-from-symbol \
             --infer-missing-frames \
             --binary="work/$0/vmlinux" \
             --perfscript="profiles/traces/{}.script" -o "profiles/parts/{}.afdo"
