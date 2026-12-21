@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow the upstream kernel release, with a `-N` suffix when only the packaging changes.
 
+## [v7.4.0] - 2026-12-21
+
+CachyOS 7.4.0, rebuilt for Ubuntu 26.04 across the x64v4, x64v3 and znver4
+flavors with a new extbinary AutoFDO profile recorded on this kernel (2.7B
+samples, 5,972 functions, cold-symbol list, 7/7 core subsystems). Enables Rust
+for the Rust-only Android Binder driver (`MODVERSIONS=n` under ThinLTO), skips
+empty BTF on pure-Rust modules under pahole 1.31, invalidates
+`rust/helpers/helpers.o` when the AutoFDO profile changes, drops the unused
+`--load-function-from-symbol` flag from `llvm-profgen`, and refreshes
+benchmarks against Ubuntu `7.0.0-48-generic`.
+
 ## [v7.3.10] - 2026-12-20
 
 CachyOS 7.3.10, rebuilt for Ubuntu 26.04 across the x64v4, x64v3 and znver4
