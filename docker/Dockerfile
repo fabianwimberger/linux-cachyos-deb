@@ -9,7 +9,7 @@ ARG LLVM_VERSION=distro
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
  && if [ "$LLVM_VERSION" = distro ]; then \
-      apt-get install -y --no-install-recommends clang lld llvm; \
+      apt-get install -y --no-install-recommends clang libclang-dev lld llvm; \
     else \
       install -d /etc/apt/keyrings \
       && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc \
@@ -18,13 +18,14 @@ RUN apt-get update \
            > /etc/apt/sources.list.d/llvm.list \
       && apt-get update \
       && apt-get install -y --no-install-recommends \
-           "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" \
+           "clang-$LLVM_VERSION" "libclang-$LLVM_VERSION-dev" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" \
       && for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip; do \
            ln -sf "/usr/bin/$t-$LLVM_VERSION" "/usr/bin/$t"; \
          done; \
     fi \
  && apt-get install -y --no-install-recommends \
       bc bison flex build-essential \
+      bindgen rust-src rustc \
       cpio dwarves kmod libdw-dev libelf-dev libssl-dev \
       dpkg-dev debhelper fakeroot apt-utils gcc-x86-64-linux-gnu \
       python3 rsync tar xz-utils zstd \

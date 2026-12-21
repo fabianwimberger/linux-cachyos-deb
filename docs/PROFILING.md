@@ -308,10 +308,9 @@ it. Everything it leaves is in `profiles/`:
 | `hotset.txt` | the profile's top 100 functions |
 
 Profiles are written as `extbinary` with `vmlinux`'s full function symbol list
-(so unsampled core functions stay cold, while module symbols remain unknown),
-assembly-function fallback and missing-frame inference. `scripts/profile-report.sh`
-prints that symbol list status and the per-subsystem breakdown alongside the
-weighted match.
+(so unsampled core functions stay cold, while module symbols remain unknown)
+and missing-frame inference. `scripts/profile-report.sh` prints that symbol
+list status and the per-subsystem breakdown alongside the weighted match.
 
 After the upload, paste the printed `AUTOFDO_PROFILE_SHA256` into
 `kernel.env`; release builds use only the pinned profile.

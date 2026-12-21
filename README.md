@@ -80,21 +80,21 @@ publishes the repo as release assets, which is what `apt` reads.
 ## Benchmarks
 
 Bare metal, AMD Ryzen AI 9 365 (Zen 5, 20 threads) on Ubuntu 26.04: stock
-`7.0.0-38-generic` against `7.3.0-cachyos-znver4` from this repo, median of five
+`7.0.0-48-generic` against `7.4.0-cachyos-znver4` from this repo, median of five
 runs. Positive means the CachyOS kernel is better.
 
 | Metric | Stock | CachyOS | Δ |
 |---|---|---|---|
-| sysbench cpu (userspace control) | 43717/s | 43788/s | +0.2% |
-| sysbench threads | 96843 | 114870 | **+19%** |
-| perf bench sched messaging | 1.66 s | 1.33 s | **+20%** |
-| stress-ng pipe | 7.01 M/s | 16.61 M/s | **+137%** |
-| stress-ng context switch | 5.48 M/s | 5.77 M/s | +5.4% |
-| stress-ng futex | 2.81 M/s | 1.85 M/s | **−34%** |
-| parallel C build, 2000 files | 3.79 s | 3.62 s | +4.5% |
+| sysbench cpu (userspace control) | 43171/s | 43260/s | +0.2% |
+| sysbench threads | 97872 | 98404 | +0.5% |
+| perf bench sched messaging | 1.66 s | 1.30 s | **+21%** |
+| stress-ng pipe | 6.48 M/s | 15.26 M/s | **+136%** |
+| stress-ng context switch | 5.43 M/s | 5.84 M/s | +7.5% |
+| stress-ng futex | 2.61 M/s | 1.74 M/s | **−33%** |
+| parallel C build, 2000 files | 3.84 s | 3.52 s | +8.3% |
 
 Scheduler- and IPC-heavy loads gain, futex loses, and the userspace controls stay
-within 2%. The kernel is also three upstream releases ahead, so part of any
+within 1%. The kernel is also four upstream releases ahead, so part of any
 difference is upstream. All 24 rows, the rows that are not reliable on this
 CPU, the per-option analysis, and the commands to reproduce are in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).

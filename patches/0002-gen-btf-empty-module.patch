@@ -1,0 +1,20 @@
+When pahole runs with --lang_exclude=rust (pahole < 1.32) on a pure-Rust
+module under ThinLTO, no CUs remain with module-local DWARF types and pahole
+exits 0 without creating the detached .BTF.1 file. Skip resolve_btfids and
+section embedding for modules without emitted BTF; the kernel module loader
+already allows modules without a .BTF section.
+
+--- a/scripts/gen-btf.sh
++++ b/scripts/gen-btf.sh
+@@ -75,6 +75,11 @@ gen_btf_data()
+ 		--btf_encode_detached=${btf1}		\
+ 		"${ELF_FILE}"
+ 
++	if [ "${BTFGEN_MODE}" = "module" ] && [ ! -f "${btf1}" ]; then
++		echo "Skipping BTF generation for ${ELF_FILE} due to empty BTF" >&2
++		exit 0
++	fi
++
+ 	${RESOLVE_BTFIDS} ${RESOLVE_BTFIDS_FLAGS}	\
+ 		${BTF_BASE:+--btf_base ${BTF_BASE}}	\
+ 		${inline}				\
