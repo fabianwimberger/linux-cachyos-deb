@@ -61,6 +61,10 @@ want X86_KERNEL_IBT y
 want DEFAULT_NET_SCH '"fq_codel"'
 want ANDROID_BINDER_IPC_RUST y
 want ZRAM_DEF_COMP '"zstd"'
+want UBSAN n
+want LATENCYTOP n
+want X86_DEBUG_FPU n
+want DEBUG_VFS n
 
 want SECURITY_APPARMOR y
 want DEBUG_INFO_BTF y

@@ -99,21 +99,32 @@ lines += [f'{"-e" if v == "y" else "-m"} {s.removeprefix("CONFIG_")}' for s, v i
 out.write_text('\n'.join(lines) + '\n')
 print(f'>> wrote {out.relative_to(root)}: {len(picked)} symbols')
 
-# Not adopted, only reported. Driver debug noise is filtered out so the list
-# stays short enough to actually read.
+# Not adopted, only reported. Driver debug noise is filtered out of the forward
+# list so it stays short enough to read. In the reverse direction (Ubuntu =y,
+# CachyOS =n), debug and sanitizer symbols are kept because those are the ones
+# that carry runtime overhead.
 noise = re.compile(r'(^|_)(DEBUG|DEBUGFS|TRACE|TRACER|TRACING|SELFTEST|TEST|STAT|STATS|'
                    r'VERBOSE|SANITY|TORTURE|FAULT_INJECTION|ERROR_INJECTION|MOCKUP|DUMMY)(_|$)')
 review = [(s, v) for s, v in disagreements if not noise.search(s)]
+reverse = [s for s in sorted(base)
+           if base[s] == 'y' and cachy.get(s) == 'n'
+           and s not in owned and s in prompted]
 report = root / 'config' / 'parity-review.txt'
-report.write_text(
+sections = [
     '# Symbols Ubuntu disables and CachyOS enables, excluding debug options.\n'
     '# Not adopted automatically. Decide each one: add to cachy.conf to match\n'
     '# upstream, or leave it if Ubuntu\'s choice is deliberate.\n#\n'
     + '\n'.join(f'{"-e" if v == "y" else "-m"} {s.removeprefix("CONFIG_")}'
-                 for s, v in review) + '\n')
-print(f'>> wrote {report.relative_to(root)}: {len(review)} disagreements to review '
-      f'({len(disagreements) - len(review)} debug symbols filtered)')
-if review:
+                for s, v in review),
+    '# Symbols Ubuntu enables (=y) and CachyOS disables (=n), including debug and\n'
+    '# sanitizer options that may add runtime overhead.\n#\n'
+    + '\n'.join(f'-d {s.removeprefix("CONFIG_")}' for s in reverse),
+]
+report.write_text('\n\n'.join(sections) + '\n')
+print(f'>> wrote {report.relative_to(root)}: {len(review)} forward disagreements '
+      f'({len(disagreements) - len(review)} debug symbols filtered), '
+      f'{len(reverse)} reverse (Ubuntu-only =y)')
+if review or reverse:
     print('>> review that file before releasing; anything already handled in')
     print('>> cachy.conf will show as owned and not appear there')
 PY
