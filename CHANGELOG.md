@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions follow the upstream kernel release, with a `-N` suffix when only the packaging changes.
 
+## [v7.4.0-2] - 2026-12-23
+
+CachyOS 7.4.0 revision 2, rebuilt for Ubuntu 26.04 across the x64v4, x64v3 and
+znver4 flavors with a new extbinary AutoFDO profile recorded on this build
+(3.35B samples, 5,734 functions, cold-symbol list, 7/7 core subsystems).
+Disables Ubuntu-only runtime debug and sanitizer checks that upstream turns off
+(`UBSAN`, `LATENCYTOP`, `X86_DEBUG_FPU`, `DEBUG_VFS`), adds reverse parity
+reporting for Ubuntu-only options, tightens low-sample profiling phases, streams
+build progress live in CI logs, and updates benchmarks against Ubuntu
+`7.0.0-48-generic`.
+
 ## [v7.4.0] - 2026-12-21
 
 CachyOS 7.4.0, rebuilt for Ubuntu 26.04 across the x64v4, x64v3 and znver4

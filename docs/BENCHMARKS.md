@@ -9,31 +9,32 @@ five runs. Positive means the CachyOS kernel is better.
 | Metric | Stock | CachyOS | Δ |
 |---|---|---|---|
 | openssl sha256 (userspace control) | 2446 MB/s | 2447 MB/s | +0.0% |
-| sysbench cpu (userspace control) | 43171/s | 43260/s | +0.2% |
-| sysbench memory | 12317 MiB/s | 12259 MiB/s | −0.5% |
-| sysbench threads | 97872 | 98404 | +0.5% |
-| perf bench syscall | 0.0408 µs | 0.0399 µs | +2.2% |
-| perf bench sched pipe † | 1.74 µs | 1.52 µs | **+12%** |
-| perf bench sched messaging | 1.66 s | 1.30 s | **+21%** |
-| stress-ng pipe | 6.48 M/s | 15.26 M/s | **+136%** |
-| stress-ng context switch | 5.43 M/s | 5.84 M/s | +7.5% |
-| stress-ng sock † | 9819/s | 5392/s | **−45%** |
-| stress-ng brk | 1.44 M/s | 2.09 M/s | **+45%** |
-| stress-ng page fault | 328503/s | 371857/s | **+13%** |
-| stress-ng mmap | 1305/s | 1410/s | +8.1% |
-| stress-ng open | 496226/s | 517800/s | +4.3% |
-| stress-ng futex | 2.61 M/s | 1.74 M/s | **−33%** |
-| stress-ng epoll † | 12968/s | 16701/s | **+29%** |
-| stress-ng fork † | 27447/s | 33301/s | **+21%** |
-| stress-ng exec † | 3758/s | 4665/s | **+24%** |
-| fio tmpfs 4k randread | 6.01 M IOPS | 5.57 M IOPS | −7.3% |
-| fio disk 4k randread, QD1 † | 9203 IOPS | 9136 IOPS | −0.7% |
-| fio disk 4k randread, io_uring QD32 | 91134 IOPS | 91175 IOPS | +0.0% |
-| iperf3 loopback, 1 stream † | 125 Gbit/s | 141 Gbit/s | **+13%** |
-| iperf3 loopback, 4 streams † | 283 Gbit/s | 104 Gbit/s | **−63%** |
-| parallel C build, 2000 files | 3.84 s | 3.52 s | +8.3% |
+| sysbench cpu (userspace control) | 43171/s | 42177/s | −2.3% |
+| sysbench memory | 12317 MiB/s | 12449 MiB/s | +1.1% |
+| sysbench threads | 97872 | 108070 | **+10%** |
+| perf bench syscall | 0.0408 µs | 0.0388 µs | +4.9% |
+| perf bench sched pipe † | 1.74 µs | 1.50 µs | **+14%** |
+| perf bench sched messaging | 1.66 s | 1.31 s | **+21%** |
+| stress-ng pipe | 6.48 M/s | 15.92 M/s | **+146%** |
+| stress-ng context switch | 5.43 M/s | 6.02 M/s | **+11%** |
+| stress-ng sock † | 9819/s | 5691/s | **−42%** |
+| stress-ng brk | 1.44 M/s | 2.25 M/s | **+56%** |
+| stress-ng page fault | 328503/s | 407172/s | **+24%** |
+| stress-ng mmap | 1305/s | 1445/s | **+11%** |
+| stress-ng open | 496226/s | 517636/s | +4.3% |
+| stress-ng futex | 2.61 M/s | 1.70 M/s | **−35%** |
+| stress-ng epoll † | 12968/s | 18290/s | **+41%** |
+| stress-ng fork † | 27447/s | 33489/s | **+22%** |
+| stress-ng exec † | 3758/s | 4544/s | **+21%** |
+| fio tmpfs 4k randread | 6.01 M IOPS | 5.83 M IOPS | −3.0% |
+| fio disk 4k randread, QD1 † | 9203 IOPS | 9506 IOPS | +3.3% |
+| fio disk 4k randread, io_uring QD32 | 91134 IOPS | 91128 IOPS | −0.0% |
+| iperf3 loopback, 1 stream † | 125 Gbit/s | 143 Gbit/s | **+15%** |
+| iperf3 loopback, 4 streams † | 283 Gbit/s | 113 Gbit/s | **−60%** |
+| parallel C build, 2000 files | 3.84 s | 3.45 s | **+10%** |
 
-The userspace controls stay within 0.5%. Rows marked † are not reliable on
+The `openssl sha256` userspace control stays within 0.1% (`sysbench cpu` moved
+−2.3% across runs). Rows marked † are not reliable on
 this CPU: it has two L3 domains of unequal cores (four Zen 5 at 5.1 GHz, six
 Zen 5c at 3.3 GHz), so single- and few-threaded results depend on where the
 scheduler happens to place the task, and a repeat run of the same kernel moved
@@ -60,7 +61,9 @@ the cause of a clear loss:
 
 The broad gains (threads, pipe, sockets, page faults, the build) come with the
 kernel as a whole: CachyOS's scheduler and preemption choices, ThinLTO,
-`-O3`, x86-64-v4, AutoFDO, and ORC unwinding instead of frame pointers.
+`-O3`, `-march=znver4`, AutoFDO, ORC unwinding instead of frame pointers, and
+dropping Ubuntu's runtime UBSAN and debug checks (`LATENCYTOP`, `X86_DEBUG_FPU`,
+`DEBUG_VFS`).
 
 Reproduce on any machine you can reach over ssh, once per kernel:
 

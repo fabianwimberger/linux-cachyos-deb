@@ -297,7 +297,7 @@ Y4M=/var/tmp/prf-src.y4m
 
 setup_media() {
     run "ffmpeg" || return 0
-    timeout 20 ffmpeg -hide_banner -y -f lavfi -i "sine=frequency=440:duration=30" \
+    timeout 20 ffmpeg -hide_banner -y -f lavfi -i "sine=frequency=440:duration=15" \
         -ar 48000 -ac 2 "$TONE" >/dev/null 2>&1 || true
     # Pre-render the VAAPI source and the video-phase clip once: encoding them
     # every lap burns userspace CPU and wall time for almost no kernel samples.
@@ -305,8 +305,8 @@ setup_media() {
         -i "testsrc2=size=1920x1080:rate=30:duration=15" \
         -pix_fmt yuv420p "$Y4M" >/dev/null 2>&1 || true
     timeout 40 ffmpeg -hide_banner -y -f lavfi \
-        -i "testsrc2=size=1920x1080:rate=30:duration=30" \
-        -f lavfi -i "sine=frequency=440:duration=30" \
+        -i "testsrc2=size=1920x1080:rate=30:duration=15" \
+        -f lavfi -i "sine=frequency=440:duration=15" \
         -pix_fmt yuv420p -c:v libx264 -preset ultrafast -c:a aac \
         -shortest "$VSRC" >/dev/null 2>&1 || true
 }
@@ -455,16 +455,16 @@ phase_storage() {
         # Direct I/O through both submission engines: libaio is what older
         # databases use, io_uring what current ones and most runtimes do.
         # Two jobs keep more than one queue pair active on a multi-core host.
-        fio_run 30 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --numjobs=2 --ioengine=libaio
-        fio_run 30 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --numjobs=2 --ioengine=io_uring
+        fio_run 20 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --numjobs=2 --ioengine=libaio
+        fio_run 20 --directory="$tmp" --size=1g --bs=4k --rw=randread --direct=1 --iodepth=32 --numjobs=2 --ioengine=io_uring
         # Buffered writes with periodic fsync: page cache, dirty tracking,
         # writeback and journal commit, which almost every application that
         # saves anything goes through and direct I/O skips entirely.
-        fio_run 30 --directory="$tmp" --size=1g --bs=16k --rw=randwrite --direct=0 --fsync=32 --numjobs=2 --ioengine=psync
+        fio_run 20 --directory="$tmp" --size=1g --bs=16k --rw=randwrite --direct=0 --fsync=32 --numjobs=2 --ioengine=psync
         # Buffered sequential read after dropping the file's cached pages:
         # readahead and page-cache fill rather than a cache hit.
-        fio_run 25 --directory="$tmp" --size=2g --bs=1m --rw=read --direct=0 --invalidate=1 --ioengine=psync
-        fio_run 25 --directory="$tmp" --size=2g --bs=1m --rw=write --direct=1 --ioengine=libaio
+        fio_run 15 --directory="$tmp" --size=2g --bs=1m --rw=read --direct=0 --invalidate=1 --ioengine=psync
+        fio_run 15 --directory="$tmp" --size=2g --bs=1m --rw=write --direct=1 --ioengine=libaio
         rm -rf "$tmp"
     fi
     # tmpfs is a distinct kernel path from the block-device fio above: pure
@@ -494,12 +494,12 @@ phase_storage_multifs() {
         # mountpoint here, so this quietly covers only what was prepared.
         mountpoint -q "$mnt" 2>/dev/null || continue
         found=1
-        (cd "$mnt" && timeout 30 fio --name=prf --size=512m --bs=4k \
+        (cd "$mnt" && timeout 25 fio --name=prf --size=512m --bs=4k \
             --rw=randrw --rwmixread=70 --ioengine=libaio --direct=1 --iodepth=16 \
-            --time_based --runtime=15 --group_reporting >/dev/null 2>&1) || true
-        (cd "$mnt" && timeout 25 fio --name=prf --size=256m --bs=4k \
+            --time_based --runtime=10 --group_reporting >/dev/null 2>&1) || true
+        (cd "$mnt" && timeout 20 fio --name=prf --size=256m --bs=4k \
             --rw=randwrite --ioengine=psync --direct=0 --fsync=16 \
-            --time_based --runtime=8 --group_reporting >/dev/null 2>&1) || true
+            --time_based --runtime=6 --group_reporting >/dev/null 2>&1) || true
         rm -f "$mnt"/prf* 2>/dev/null
     done
     [ -n "$found" ]
@@ -616,7 +616,7 @@ phase_audio() {
     player=$(audio_player) && [ -s "$TONE" ] || return 1
     # Encoding audio is pure userspace; playing it is what reaches the ALSA
     # and HDA/USB audio drivers, the part a kernel profile can use.
-    timeout 40 "$player" "$TONE" >/dev/null 2>&1
+    timeout 25 "$player" "$TONE" >/dev/null 2>&1
 }
 
 phase_db() {
@@ -820,13 +820,13 @@ phase_mqtt() {
     container_up prf-mosquitto || return 1
     # One persistent publisher connection reads messages from stdin (-l),
     # rather than fork/execing mosquitto_pub for every message.
-    local subpid end=$(( $(date +%s) + 30 ))
-    timeout 40 mosquitto_sub -h 127.0.0.1 -p 11883 -t 'prf/#' >/dev/null 2>&1 &
+    local subpid end=$(( $(date +%s) + 15 ))
+    timeout 25 mosquitto_sub -h 127.0.0.1 -p 11883 -t 'prf/#' >/dev/null 2>&1 &
     subpid=$!
     while [ "$(date +%s)" -lt "$end" ]; do
         awk 'BEGIN { for (i = 0; i < 500; i++) printf "{\"v\":%d}\n", i }' \
             | timeout 10 mosquitto_pub -h 127.0.0.1 -p 11883 -t 'prf/sensor' -l >/dev/null 2>&1 || true
-        sleep 0.5
+        sleep 0.1
     done
     kill "$subpid" 2>/dev/null
     wait "$subpid" 2>/dev/null || true
@@ -869,10 +869,10 @@ phase_desktop() {
     local ok='' wid player audiopid=
 
     if run "glxgears"; then
-        timeout 30 glxgears >/dev/null 2>&1; ok=1
+        timeout 15 glxgears >/dev/null 2>&1; ok=1
     fi
     if run "vkcube"; then
-        timeout 30 vkcube >/dev/null 2>&1; ok=1
+        timeout 15 vkcube >/dev/null 2>&1; ok=1
     fi
     if run "vkmark"; then
         # A Vulkan benchmark suite: a different API and driver path from GL
@@ -880,10 +880,10 @@ phase_desktop() {
         # plays alongside, as in a game: GPU submission and fence waits
         # interleaved with audio period interrupts and their wakeups.
         if player=$(audio_player) && [ -s "$TONE" ]; then
-            (for _ in 1 2 3; do timeout 40 "$player" "$TONE"; done) >/dev/null 2>&1 &
+            (for _ in 1 2 3; do timeout 25 "$player" "$TONE"; done) >/dev/null 2>&1 &
             audiopid=$!
         fi
-        timeout 75 vkmark >/dev/null 2>&1; ok=1
+        timeout 45 vkmark >/dev/null 2>&1; ok=1
         [ -n "$audiopid" ] && { kill "$audiopid" 2>/dev/null; wait "$audiopid" 2>/dev/null; }
     fi
     if run "wmctrl" && run "xdotool"; then
@@ -909,7 +909,7 @@ phase_video() {
     [ -s "$src" ] || { say "video: pre-rendered $src missing, skipping"; return 1; }
     # Real window, not --no-video: decode target is the display compositor, not
     # an offscreen surface.
-    timeout 40 mpv --hwdec=vaapi --geometry=1280x720 \
+    timeout 25 mpv --hwdec=vaapi --geometry=1280x720 \
         --really-quiet --no-terminal "$src" >/dev/null 2>&1
 }
 
@@ -925,16 +925,16 @@ phase_browser() {
     # type would not. Each entry is "url:seconds"; a page needs more than a
     # couple of seconds to matter for a video/stream/test.
     local sites=(
-        "https://en.wikipedia.org/wiki/Special:Random:15"
-        "https://github.com/torvalds/linux:15"
-        "https://news.ycombinator.com:15"
-        "https://webglsamples.org/aquarium/aquarium.html:20"
-        "https://www.twitch.tv:30"
-        "https://fast.com:40"
+        "https://en.wikipedia.org/wiki/Special:Random:8"
+        "https://github.com/torvalds/linux:8"
+        "https://news.ycombinator.com:8"
+        "https://webglsamples.org/aquarium/aquarium.html:12"
+        "https://www.twitch.tv:15"
+        "https://fast.com:20"
     )
     # One Firefox/geckodriver session visits every page: restarting the browser
     # per site spent most of the phase on cold-launch setup instead of browsing.
-    timeout 300 "$SELENIUM_PY" - "$STATE/stop" "${sites[@]}" >/dev/null 2>&1 <<'PY'
+    timeout 180 "$SELENIUM_PY" - "$STATE/stop" "${sites[@]}" >/dev/null 2>&1 <<'PY'
 import os, sys, time
 from selenium import webdriver
 from selenium.webdriver.firefox.options import Options
