@@ -13,7 +13,7 @@ Three things, all public:
 | --- | --- | --- |
 | CachyOS Linux 7.4.0 source tarball | https://github.com/CachyOS/linux/releases/download/cachyos-7.4.0-1/cachyos-7.4.0-1.tar.gz | `CACHY_SHA256` in `kernel.env` |
 | Tarball signature | `cachyos-7.4.0-1.tar.gz.asc` next to it | `keys/cachyos-upstream.asc` |
-| This repository at tag `v7.4.0`: `patches/`, `config/`, `docker/`, `scripts/`, `profiles/` | https://github.com/fabianwimberger/linux-cachyos-deb/tree/v7.4.0 | the tag |
+| This repository at tag `v7.4.0-2`: `patches/`, `config/`, `docker/`, `scripts/`, `profiles/` | https://github.com/fabianwimberger/linux-cachyos-deb/tree/v7.4.0-2 | the tag |
 
 The tarball plus this repository at that tag is the complete corresponding source for
 `linux-image-7.4.0-cachyos-{x64v4,x64v3,znver4}` and their headers packages.
@@ -31,7 +31,7 @@ On a machine with Docker:
 ```bash
 git clone https://github.com/fabianwimberger/linux-cachyos-deb.git
 cd linux-cachyos-deb
-git checkout v7.4.0
+git checkout v7.4.0-2
 make image        # build container with the pinned toolchain
 make everything   # fetch, configure, build and package every flavour, then the apt index
 ```

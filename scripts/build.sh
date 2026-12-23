@@ -47,11 +47,23 @@ mkdir -p "$OUTDIR"
 say "building $KRELEASE on $JOBS threads"
 # The progress filter drops compiler errors along with everything else, so a
 # failed make has to print the end of the log itself. Only make's status
-# counts: grep exits 1 when an incremental build prints nothing it matches.
+# counts. python3 -u flushes every line so CI logs stream live instead of
+# sitting in stdio buffers until make exits.
 rc=0
-"${MAKE[@]}" bindeb-pkg 2>&1 | tee "$OBJDIR/build.log" \
-    | grep -E '^\s*(CC|LD|AR|BTF|LTO|GEN|DPKG|INSTALL)' \
-    | awk 'NR%500==0 {print "   ... "$0}' || rc=${PIPESTATUS[0]}
+"${MAKE[@]}" bindeb-pkg 2>&1 | tee "$OBJDIR/build.log" | python3 -u -c '
+import re, sys, time
+sys.stdin.reconfigure(errors="replace")
+step = re.compile(r"^\s*(CC|LD|AR|BTF|LTO|GEN|DPKG|INSTALL|dpkg-deb:)")
+stage = re.compile(r"^\s*(LD\s+vmlinux|BTF\s+vmlinux|dpkg-deb:)")
+t0, n = time.monotonic(), 0
+for line in sys.stdin:
+    if not step.search(line):
+        continue
+    n += 1
+    if n % 250 == 0 or stage.search(line):
+        dt = int(time.monotonic() - t0)
+        print(f"   [{dt // 60:02d}:{dt % 60:02d}] ({n:5d}) {line.rstrip()}", flush=True)
+' || rc=${PIPESTATUS[0]}
 if [ "$rc" != 0 ]; then
     tail -n 100 "$OBJDIR/build.log" >&2
     die "build failed (make exit $rc) — full log in $OBJDIR/build.log"
