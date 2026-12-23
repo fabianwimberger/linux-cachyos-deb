@@ -85,16 +85,16 @@ runs. Positive means the CachyOS kernel is better.
 
 | Metric | Stock | CachyOS | Δ |
 |---|---|---|---|
-| sysbench cpu (userspace control) | 43171/s | 43260/s | +0.2% |
-| sysbench threads | 97872 | 98404 | +0.5% |
-| perf bench sched messaging | 1.66 s | 1.30 s | **+21%** |
-| stress-ng pipe | 6.48 M/s | 15.26 M/s | **+136%** |
-| stress-ng context switch | 5.43 M/s | 5.84 M/s | +7.5% |
-| stress-ng futex | 2.61 M/s | 1.74 M/s | **−33%** |
-| parallel C build, 2000 files | 3.84 s | 3.52 s | +8.3% |
+| openssl sha256 (userspace control) | 2446 MB/s | 2447 MB/s | +0.0% |
+| sysbench threads | 97872 | 108070 | **+10%** |
+| perf bench sched messaging | 1.66 s | 1.31 s | **+21%** |
+| stress-ng pipe | 6.48 M/s | 15.92 M/s | **+146%** |
+| stress-ng context switch | 5.43 M/s | 6.02 M/s | **+11%** |
+| stress-ng futex | 2.61 M/s | 1.70 M/s | **−35%** |
+| parallel C build, 2000 files | 3.84 s | 3.45 s | **+10%** |
 
-Scheduler- and IPC-heavy loads gain, futex loses, and the userspace controls stay
-within 1%. The kernel is also four upstream releases ahead, so part of any
+Scheduler-, VM-, and IPC-heavy loads gain, futex loses, and the single-threaded
+userspace control stays flat. The kernel is also four upstream releases ahead, so part of any
 difference is upstream. All 24 rows, the rows that are not reliable on this
 CPU, the per-option analysis, and the commands to reproduce are in
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
