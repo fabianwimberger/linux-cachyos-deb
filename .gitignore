@@ -6,3 +6,5 @@ repo/
 *.log
 BENCH-NOTES.md
 profiles/
+/site/
+/.cache/

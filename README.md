@@ -3,6 +3,8 @@
 [![CI](https://github.com/fabianwimberger/linux-cachyos-deb/actions/workflows/ci.yml/badge.svg)](https://github.com/fabianwimberger/linux-cachyos-deb/actions/workflows/ci.yml)
 [![License: GPL-2.0](https://img.shields.io/badge/License-GPL--2.0-blue.svg)](LICENSE)
 
+**Documentation:** [https://fabianwimberger.github.io/linux-cachyos-deb/](https://fabianwimberger.github.io/linux-cachyos-deb/) — built with Zensical from [`docs/`](docs/) and deployed to GitHub Pages from `main`.
+
 CachyOS kernels, packaged for Ubuntu.
 
 ## Background
@@ -48,7 +50,7 @@ sudo apt install linux-cachyos-x64v4   # or -x64v3, or -znver4 on fresh AMD
 
 Ubuntu's kernel stays installed — pick either one in GRUB. Try the new kernel
 once with `sudo grub-reboot "<entry>" && sudo reboot`, then set it as the
-default if it behaves. Read [docs/SAFETY.md](docs/SAFETY.md) before installing.
+default if it behaves. Read [Safety](docs/guide/safety.md) before installing.
 
 ### Build it yourself
 
@@ -97,7 +99,7 @@ Scheduler-, VM-, and IPC-heavy loads gain, futex loses, and the single-threaded
 userspace control stays flat. The kernel is also four upstream releases ahead, so part of any
 difference is upstream. All 24 rows, the rows that are not reliable on this
 CPU, the per-option analysis, and the commands to reproduce are in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+[Benchmarks](docs/guide/benchmarks.md).
 
 ## Updating
 
@@ -142,7 +144,7 @@ The release build checks the tag, source offer and source links against
 
 **AutoFDO:** release builds apply the pinned AutoFDO profile from the private profiles repo named in `AUTOFDO_PROFILES_REPO`, using the `AUTOFDO_DEPLOY_KEY` secret, and report in the job summary how much of it still matches the kernel. Without that secret (for example on a fork) the build simply skips the profile.
 
-To refresh the profile, set up an AMD Zen 3+ machine as described in [docs/PROFILING.md](docs/PROFILING.md), install the flavor's kernel from `work/<flavor>` on it, and run:
+To refresh the profile, set up an AMD Zen 3+ machine as described in [AutoFDO profiling](docs/guide/profiling.md), install the flavor's kernel from `work/<flavor>` on it, and run:
 
 ```bash
 make profile-release HOST=<ssh-host> SECS=3600

@@ -1,4 +1,8 @@
-# Profiling
+---
+icon: lucide/activity
+---
+
+# AutoFDO profiling
 
 How the AutoFDO profile that release builds apply is recorded, and how to set
 up a machine to record it.
@@ -272,7 +276,7 @@ sudo reboot
 
 Use the version the build printed. Do not rebuild `work/<flavor>` between
 installing and recording. If the target uses Secure Boot, read
-[SAFETY.md](SAFETY.md) first.
+[Safety](safety.md) first.
 
 Profile the flavor most people install: CI applies one profile to every
 flavor, and it fits the flavor it was recorded on best. A profile recorded on
