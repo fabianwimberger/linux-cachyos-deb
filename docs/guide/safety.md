@@ -1,3 +1,7 @@
+---
+icon: lucide/shield
+---
+
 # Safety
 
 What to know before installing a third-party kernel on Ubuntu.

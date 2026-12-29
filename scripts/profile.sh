@@ -102,7 +102,7 @@ detected_event=$(run '
      [ "$(sysctl -n kernel.kptr_restrict)" -eq 0 ] || { echo "kernel.kptr_restrict must be 0 so perf can record the KASLR relocation symbol; run: sudo sysctl -w kernel.kptr_restrict=0" >&2; exit 1; }
      # io_uring rings and perf -m 4M buffers are charged against RLIMIT_MEMLOCK;
      # at the 8 MB default fio'"'"'s io_uring jobs fail with ENOMEM and skip silently.
-     [ "$(ulimit -l)" = unlimited ] || { echo "memlock limit is $(ulimit -l) KB; io_uring jobs would fail — see docs/PROFILING.md, base setup" >&2; exit 1; }
+     [ "$(ulimit -l)" = unlimited ] || { echo "memlock limit is $(ulimit -l) KB; io_uring jobs would fail — see docs/guide/profiling.md, base setup" >&2; exit 1; }
      grep -qE "^0+ " /proc/kallsyms && { echo "/proc/kallsyms reads as zeroes; kernel addresses are hidden and the profile cannot be mapped to vmlinux" >&2; exit 1; }
      echo "$ev"') \
     || die "target is not ready to profile"
