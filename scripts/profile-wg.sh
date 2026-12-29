@@ -1,6 +1,6 @@
 #!/bin/sh
 # Profiling target only, run as root: sudo profile-wg.sh up|down. See
-# docs/PROFILING.md.
+# docs/guide/profiling.md.
 #
 # WireGuard tunnel from the root namespace (wg0, 10.99.0.1) into a private
 # namespace (wg1, 10.99.0.2) over a veth pair. Two tunnel ends in one

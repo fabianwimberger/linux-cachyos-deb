@@ -1,3 +1,7 @@
+---
+icon: lucide/gauge
+---
+
 # Benchmarks
 
 Bare metal, AMD Ryzen AI 9 365 (Zen 5, 20 threads) on Ubuntu 26.04: the stock

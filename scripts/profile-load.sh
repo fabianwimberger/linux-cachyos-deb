@@ -12,7 +12,7 @@
 # filesystem types and I/O engines, NIC traffic, GPU (VAAPI + ROCm), audio,
 # compositor and browser. It is meant to be driven by
 # scripts/profile-release.sh, which guarantees the instrumented kernel
-# underneath. Target setup is in docs/PROFILING.md.
+# underneath. Target setup is in docs/guide/profiling.md.
 #
 # Only kernel samples are recorded, so a phase earns its time by how much of it
 # is spent in the kernel. Pure userspace compute (compression, crypto
@@ -58,7 +58,7 @@
 # Some phases depend on one-time root setup that isn't part of this script and
 # skip if it hasn't been done: loopback fs images under /mnt/fsdiv-*, a
 # read-only mount at /mnt/nvme-ro, the prf-wg WireGuard namespace — all in
-# docs/PROFILING.md. The ROCm phase compiles scripts/profile-gemm.cpp, which
+# docs/guide/profiling.md. The ROCm phase compiles scripts/profile-gemm.cpp, which
 # profile-release.sh copies next to this script (AUTOFDO_GEMM_CPP overrides).
 # The native kernel-path helpers scripts/profile-kernels.c are compiled once
 # during setup (not recorded) and driven by the VM, IPC, storage, files,
@@ -856,7 +856,7 @@ phase_wireguard() {
     ip link show wg0 >/dev/null 2>&1 || { say "wireguard: interface not present, skipping"; return 1; }
     run "iperf3" || return 1
     # The far end of the tunnel lives in the prf-wg namespace, with an iperf3
-    # server kept running there (docs/PROFILING.md). Both ends in one
+    # server kept running there (docs/guide/profiling.md). Both ends in one
     # namespace would route over lo and never encrypt anything.
     local peer=${AUTOFDO_WG_PEER:-10.99.0.2}
     timeout 10 ping -c 20 -i 0.2 "$peer" >/dev/null 2>&1 || true
