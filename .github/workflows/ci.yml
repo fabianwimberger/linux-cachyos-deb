@@ -4,9 +4,9 @@ on:
   push:
     branches: [main, develop]
     paths-ignore: ['**.md', 'docs/**']
+  # Run every pull request: the required "ci" check must report on docs-only PRs too.
   pull_request:
     branches: [main, develop]
-    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
