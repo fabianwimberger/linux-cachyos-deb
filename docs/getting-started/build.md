@@ -4,25 +4,40 @@ icon: lucide/hammer
 
 # Build from source
 
-Building runs in an `ubuntu:26.04` container. The host needs Docker, `make`,
-`curl`, `gpg`, `gpgv`, `patch`, and at least 60 GB free disk per flavor.
-`make preflight` checks these; on Btrfs it also requires `work/` to be
-nodatacow (or sets the attribute itself).
+Building runs in an `ubuntu:26.04` container. The host needs Docker, `make`, `curl`, `gpg`, `gpgv`, `patch` and at least 60 GB free disk per flavor.
 
 ## Steps
 
 ```bash
-make preflight   # host tools, builder image, keys and disk
+git clone https://github.com/fabianwimberger/linux-cachyos-deb.git
+cd linux-cachyos-deb
 make image       # build container (ubuntu:26.04, clang from the archive)
+make preflight   # host tools, builder image, keys and disk (1)!
 make fetch       # download + GPG-verify the CachyOS source tarball
 make config      # generate .config (x64v4 by default)
 make build       # compile the kernel
 make package     # .debs + CPU guard + metapackage
 ```
 
-`make all FLAVOR=x64v3` runs one flavor end to end; `make everything` builds
-every flavor in `kernel.env`, then the apt repo. Outputs go to `out/<flavor>/`;
-the compiler log is `work/<flavor>/build.log`.
+1.  On Btrfs it also requires `work/` to be nodatacow, or sets the attribute itself.
+
+Or, after `make image`, in one command:
+
+=== "One flavor"
+
+    ```bash
+    make all FLAVOR=x64v3
+    ```
+
+=== "All flavors and the repo"
+
+    ```bash
+    make everything
+    ```
+
+Outputs go to `out/<flavor>/`; the compiler log is `work/<flavor>/build.log`.
+
+## Targets
 
 | Target | What it does |
 |---|---|
