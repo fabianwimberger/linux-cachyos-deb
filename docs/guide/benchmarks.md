@@ -4,11 +4,25 @@ icon: lucide/gauge
 
 # Benchmarks
 
-Bare metal, AMD Ryzen AI 9 365 (Zen 5, 20 threads) on Ubuntu 26.04: the stock
-`7.0.0-48-generic` kernel against `7.4.0-cachyos-znver4` from this repo with the
-AutoFDO profile this release applies. Both at the same clocks and power settings
-(`amd-pstate-epp`, `balance_performance`, on AC); each value is the median of
-five runs. Positive means the CachyOS kernel is better.
+Scheduler-, VM- and IPC-heavy loads mostly gain, futex loses, and pure CPU work barely changes.
+
+| Result | Benchmarks |
+|---|---|
+| Clear gains | hackbench (`sched messaging`) +21%, `stress-ng` pipe +146%, brk +56%, page fault +24%, parallel C build +10% |
+| Clear loss | `stress-ng` futex −35% |
+| About the same | `openssl sha256` +0.0%, `sysbench cpu` −2.3%, fio disk QD32 −0.0% |
+| Large but unreliable † | `iperf3` 4 streams −60%, `stress-ng sock` −42%, `stress-ng epoll` +41% |
+
+<figure markdown="span">
+  ![Change per benchmark, gains and losses](../assets/benchmarks-light.svg#only-light){ width="480" }
+  ![Change per benchmark, gains and losses](../assets/benchmarks-dark.svg#only-dark){ width="480" }
+</figure>
+
+The kernel is also four upstream releases ahead (7.4 against 7.0), so part of any difference is upstream rather than this build.
+
+## All results
+
+Positive means the CachyOS kernel is better.
 
 | Metric | Stock | CachyOS | Δ |
 |---|---|---|---|
@@ -37,8 +51,23 @@ five runs. Positive means the CachyOS kernel is better.
 | iperf3 loopback, 4 streams † | 283 Gbit/s | 113 Gbit/s | **−60%** |
 | parallel C build, 2000 files | 3.84 s | 3.45 s | **+10%** |
 
-The `openssl sha256` userspace control stays within 0.1% (`sysbench cpu` moved
-−2.3% across runs). Rows marked † are not reliable on
+## Method
+
+Bare metal, AMD Ryzen AI 9 365 (Zen 5, 20 threads) on Ubuntu 26.04: the stock `7.0.0-48-generic` kernel against `7.4.0-cachyos-znver4` from this repo with the AutoFDO profile this release applies. Both at the same clocks and power settings (`amd-pstate-epp`, `balance_performance`, on AC). Each value is the median of five runs.
+
+The `openssl sha256` userspace control stays within 0.1%; `sysbench cpu` moved −2.3% across runs.
+
+Reproduce on any machine you can reach over ssh, once per kernel:
+
+```bash
+make bench HOST=<user>@<host> LABEL=stock RUNS=5
+make bench HOST=<user>@<host> LABEL=cachyos RUNS=5
+make bench-compare A=profiles/bench-stock.txt B=profiles/bench-cachyos.txt
+```
+
+## Unreliable rows
+
+Rows marked † are not reliable on
 this CPU: it has two L3 domains of unequal cores (four Zen 5 at 5.1 GHz, six
 Zen 5c at 3.3 GHz), so single- and few-threaded results depend on where the
 scheduler happens to place the task, and a repeat run of the same kernel moved
@@ -47,9 +76,10 @@ them by 15–50%. On `7.4.0-cachyos-znver4`, unpinned `stress-ng sock` and
 both sides to one domain recovers `stress-ng sock` to 11.4k/s (Zen 5) and
 11.7k/s (Zen 5c), and `iperf3 -P 4` to 359 Gbit/s (Zen 5) and 258 Gbit/s
 (Zen 5c), whereas forcing client and server onto opposite domains drops
-`iperf3 -P 4` to 90.6 Gbit/s. The unmarked rows repeat within a few percent.
-The kernel is also four upstream releases ahead (7.4 against 7.0), so part of
-any difference is upstream rather than this build.
+`iperf3 -P 4` to 90.6 Gbit/s.
+The unmarked rows repeat within a few percent.
+
+## Where the differences come from
 
 Switching the CachyOS scheduling choices back to Ubuntu's one at a time, at
 runtime, on this kernel (five interleaved rounds) confirms none of them as
@@ -68,11 +98,3 @@ kernel as a whole: CachyOS's scheduler and preemption choices, ThinLTO,
 `-O3`, `-march=znver4`, AutoFDO, ORC unwinding instead of frame pointers, and
 dropping Ubuntu's runtime UBSAN and debug checks (`LATENCYTOP`, `X86_DEBUG_FPU`,
 `DEBUG_VFS`).
-
-Reproduce on any machine you can reach over ssh, once per kernel:
-
-```bash
-make bench HOST=<user>@<host> LABEL=stock RUNS=5
-make bench HOST=<user>@<host> LABEL=cachyos RUNS=5
-make bench-compare A=profiles/bench-stock.txt B=profiles/bench-cachyos.txt
-```
