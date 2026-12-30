@@ -10,9 +10,10 @@ icon: lucide/sliders-horizontal
 |---|---|---|
 | `CACHY_TAG` / `CACHY_SHA256` | latest upstream release | upstream release to build; hash pinned |
 | `FLAVORS` | `x64v4 x64v3 znver4` | flavors built by `make everything` |
-| `PKGREL` | `1` | Debian revision; bump when only the config changes |
+| `PKGREL` | `2` | Debian revision; bump when only the config changes, resets to 1 with a new kernel version |
 | `LLVM_VERSION` | `distro` | `distro` = Ubuntu's clang, a number = apt.llvm.org release |
 | `UBUNTU_SERIES` | `26.04` | Ubuntu the container/packages target |
+| `UBUNTU_BASE_CONFIG` | `config/base/ubuntu-26.04-amd64.config` | Ubuntu config the build starts from |
 | `MAINTAINER` | `linux-cachyos-deb <noreply@users.noreply.github.com>` | package Maintainer field |
 | `AUTOFDO_PROFILE` | `profiles/vmlinux.afdo` | profile applied when present; absent = instrumented build |
 | `AUTOFDO_PROFILE_SHA256` | pinned | profile release builds apply; `AUTOFDO_PROFILE_SHA256_<flavor>` overrides per flavor |
